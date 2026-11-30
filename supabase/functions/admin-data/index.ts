@@ -1,6 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { getCorsHeaders, ASAAS_API_URL, getAsaasHeaders } from '../_shared/asaas.ts';
+import { getCorsHeaders } from '../_shared/asaas.ts';
 import { handleBonusAction, isBonusAction, isBonusInputError, isBonusForbiddenError } from './bonus.ts';
 
 // Normaliza (trim + minúsculas) e descarta itens vazios: "a@x.com,," não pode gerar '' como admin.
@@ -8,6 +8,11 @@ const ADMIN_EMAILS = (Deno.env.get('ADMIN_EMAILS') ?? '')
     .split(',')
     .map(e => e.trim().toLowerCase())
     .filter(e => e.length > 0);
+
+// Referência de preço estimada (Claude Haiku via OpenRouter): $0.80 / 1M input, $4.00 / 1M output.
+const INPUT_COST_PER_M_USD = 0.8;
+const OUTPUT_COST_PER_M_USD = 4.0;
+const USD_TO_BRL = 5.8;
 
 // Comparação em tempo constante (via digest SHA-256 de tamanho fixo) do token com a chave service_role.
 async function isServiceRoleToken(token: string): Promise<boolean> {
@@ -25,6 +30,41 @@ async function isServiceRoleToken(token: string): Promise<boolean> {
     return diff === 0;
 }
 
+function toDayKeySP(iso: string | null | undefined): string | null {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    // YYYY-MM-DD no fuso America/Sao_Paulo (UTC-3)
+    const shifted = new Date(d.getTime() - 3 * 60 * 60 * 1000);
+    return shifted.toISOString().slice(0, 10);
+}
+
+function lastNDaysKeys(n: number): string[] {
+    const keys: string[] = [];
+    const nowShifted = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    for (let i = n - 1; i >= 0; i--) {
+        const d = new Date(nowShifted.getTime() - i * 86_400_000);
+        keys.push(d.toISOString().slice(0, 10));
+    }
+    return keys;
+}
+
+// deno-lint-ignore no-explicit-any
+async function listAllAuthUsers(supabaseAdmin: any) {
+    // deno-lint-ignore no-explicit-any
+    const all: any[] = [];
+    let page = 1;
+    while (page <= 10) {
+        const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 200 });
+        if (error) throw error;
+        const batch = data?.users ?? [];
+        all.push(...batch);
+        if (batch.length < 200) break;
+        page++;
+    }
+    return all;
+}
+
 serve(async (req) => {
     const corsHeaders = getCorsHeaders(req);
     if (req.method === 'OPTIONS') {
@@ -39,7 +79,6 @@ serve(async (req) => {
             });
         }
 
-        // Allow service_role key OR admin user email
         const token = authHeader.replace('Bearer ', '');
         const isServiceRole = await isServiceRoleToken(token);
         let adminUserId: string | null = null;
@@ -65,7 +104,7 @@ serve(async (req) => {
             Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
         );
 
-        // deno-lint-ignore no-explicit-any -- campos legados (user_id, amount) são validados em cada ação
+        // deno-lint-ignore no-explicit-any
         let body: Record<string, any>;
         try {
             const parsed: unknown = await req.json();
@@ -78,7 +117,7 @@ serve(async (req) => {
         }
         const { action } = body;
 
-        // Trilha de bônus (admin): lógica isolada em ./bonus.ts, mesma checagem de admin acima.
+        // Trilha de bônus (admin)
         if (isBonusAction(action)) {
             try {
                 const result = await handleBonusAction(supabaseAdmin, adminUserId, body);
@@ -96,7 +135,6 @@ serve(async (req) => {
                         headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400
                     });
                 }
-                // Erro de banco/rede: detalhe só no log do servidor (sem nome de constraint para o client).
                 console.error('Admin bonus error:', e instanceof Error ? e.message : 'unknown');
                 return new Response(JSON.stringify({ error: 'Não foi possível concluir a ação de bônus' }), {
                     headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500
@@ -104,242 +142,522 @@ serve(async (req) => {
             }
         }
 
-        // Helper: build a map of wallet_id → { user_id, email, user_type, name }
-        async function buildWalletUserMap() {
-            const { data: wallets } = await supabaseAdmin.from('wallets').select('id, user_id, user_type');
-            if (!wallets || wallets.length === 0) return new Map();
+        // =========================================================================
+        // ACTION: overview (SOTA — visão completa do Workyn atual)
+        // =========================================================================
+        if (action === 'overview' || action === 'stats') {
+            const nowMs = Date.now();
+            const dayMs = 86_400_000;
+            const todayKey = toDayKeySP(new Date(nowMs).toISOString())!;
+            const days14 = lastNDaysKeys(14);
+            const days30AgoIso = new Date(nowMs - 30 * dayMs).toISOString();
 
-            const userIds = [...new Set(wallets.map((w: { user_id: string }) => w.user_id))];
-
-            // Get auth users for emails
-            const { data: { users: authUsers } } = await supabaseAdmin.auth.admin.listUsers({ perPage: 500 });
-            const authMap = new Map(authUsers.map(u => [u.id, u]));
-
-            // Get worker/company profiles for names
-            const [workersRes, companiesRes] = await Promise.all([
-                supabaseAdmin.from('workers').select('user_id, full_name').in('user_id', userIds),
-                supabaseAdmin.from('companies').select('user_id, company_name, contact_name').in('user_id', userIds),
+            const [
+                authUsers,
+                companiesRes,
+                membersRes,
+                workersRes,
+                jobsRes,
+                appsRes,
+                callsRes,
+                paymentsRes,
+                presenceRes,
+                exportsRes,
+                copilotRes,
+                deliveriesRes,
+                pushSubsRes,
+                channelSettingsRes,
+                analyticsRes,
+            ] = await Promise.all([
+                listAllAuthUsers(supabaseAdmin),
+                supabaseAdmin.from('companies').select('id, name, owner_id, city, onboarding_completed, created_at, anonymized_at'),
+                supabaseAdmin.from('company_members').select('id, company_id, user_id, role, status, confirmed_at, display_name, accepted_email, invited_email, created_by'),
+                supabaseAdmin.from('workers').select('id, full_name, city, primary_role, onboarding_completed, completed_jobs_count, created_at, anonymized_at'),
+                supabaseAdmin.from('jobs').select('id, company_id, title, status, budget, slots, start_date, created_at, category, responsible_id').order('created_at', { ascending: false }).limit(2000),
+                supabaseAdmin.from('applications').select('id, job_id, worker_id, status, worker_checkin_at, worker_checkout_at, created_at').limit(3000),
+                supabaseAdmin.from('shift_calls').select('id, origin, status, targets_count, created_at, first_claim_at').limit(2000),
+                supabaseAdmin.from('shift_payments').select('id, company_id, worker_id, amount, status, worker_confirmed_at, paid_at, created_at').limit(3000),
+                supabaseAdmin.from('presence_checks').select('id, kind, result, qr_ok, created_at').limit(3000),
+                supabaseAdmin.from('payment_sheet_exports').select('id', { count: 'exact', head: true }),
+                supabaseAdmin.from('copilot_usage_daily').select('user_id, day, requests, input_tokens, output_tokens').order('day', { ascending: false }).limit(2000),
+                supabaseAdmin.from('notice_deliveries').select('channel, status, sent_at, opened_at').limit(5000),
+                supabaseAdmin.from('push_subscriptions').select('id, user_id, last_success_at, failed_count'),
+                supabaseAdmin.from('notice_channel_settings').select('channel, enabled, daily_cap'),
+                supabaseAdmin.from('analytics_events').select('event_type, user_id, created_at').gte('created_at', days30AgoIso).limit(3000),
             ]);
-            const workersMap = new Map((workersRes.data || []).map((w: { user_id: string; full_name: string }) => [w.user_id, w]));
-            const companiesMap = new Map((companiesRes.data || []).map((c: { user_id: string; company_name: string; contact_name: string }) => [c.user_id, c]));
 
-            const result = new Map();
-            for (const w of wallets) {
-                const authUser = authMap.get(w.user_id);
-                const worker = workersMap.get(w.user_id);
-                const company = companiesMap.get(w.user_id);
-                result.set(w.id, {
-                    user_id: w.user_id,
-                    email: authUser?.email || 'unknown',
-                    user_type: w.user_type,
-                    name: worker?.full_name || company?.company_name || company?.contact_name || authUser?.user_metadata?.full_name || '-',
+            const companies = (companiesRes.data ?? []).filter((c: { anonymized_at: string | null }) => !c.anonymized_at);
+            const members = membersRes.data ?? [];
+            const workers = (workersRes.data ?? []).filter((w: { anonymized_at: string | null }) => !w.anonymized_at);
+            const jobs = jobsRes.data ?? [];
+            const apps = appsRes.data ?? [];
+            const calls = callsRes.data ?? [];
+            const payments = paymentsRes.data ?? [];
+            const presence = presenceRes.data ?? [];
+            const copilotRows = copilotRes.data ?? [];
+            const deliveries = deliveriesRes.data ?? [];
+            const pushSubs = pushSubsRes.data ?? [];
+            const channelSettings = channelSettingsRes.data ?? [];
+            const analytics = analyticsRes.data ?? [];
+
+            const companyById = new Map<string, { id: string; name: string; owner_id: string | null; onboarding_completed: boolean }>(
+                // deno-lint-ignore no-explicit-any
+                companies.map((c: any) => [c.id, c]),
+            );
+            const ownerIds = new Set<string>(
+                // deno-lint-ignore no-explicit-any
+                companies.map((c: any) => c.owner_id || c.id).filter(Boolean),
+            );
+            const activeEncarregadoIds = new Set<string>(
+                members
+                    // deno-lint-ignore no-explicit-any
+                    .filter((m: any) => m.role === 'encarregado' && m.status === 'active' && m.user_id)
+                    // deno-lint-ignore no-explicit-any
+                    .map((m: any) => m.user_id),
+            );
+            const waitingEncarregados = members.filter(
+                // deno-lint-ignore no-explicit-any
+                (m: any) => m.role === 'encarregado' && m.status === 'active' && !m.confirmed_at,
+            ).length;
+            const workerIds = new Set<string>(workers.map((w: { id: string }) => w.id));
+
+            // Usuários & Sessões
+            let newToday = 0;
+            let new7d = 0;
+            let new30d = 0;
+            let active24h = 0;
+            let active7d = 0;
+            let active30d = 0;
+            let confirmedEmails = 0;
+            const signupsByDay = new Map<string, number>();
+            const authById = new Map<string, { email: string; name: string }>();
+
+            for (const u of authUsers) {
+                const email = String(u.email ?? '');
+                const name = String(u.user_metadata?.full_name ?? email);
+                authById.set(u.id, { email, name });
+                if (u.email_confirmed_at) confirmedEmails++;
+
+                const createdMs = Date.parse(u.created_at ?? '');
+                if (!Number.isNaN(createdMs)) {
+                    const age = nowMs - createdMs;
+                    if (toDayKeySP(u.created_at) === todayKey) newToday++;
+                    if (age <= 7 * dayMs) new7d++;
+                    if (age <= 30 * dayMs) new30d++;
+                    const dk = toDayKeySP(u.created_at);
+                    if (dk) signupsByDay.set(dk, (signupsByDay.get(dk) ?? 0) + 1);
+                }
+
+                const lastSignMs = Date.parse(u.last_sign_in_at ?? '');
+                if (!Number.isNaN(lastSignMs)) {
+                    const since = nowMs - lastSignMs;
+                    if (since <= dayMs) active24h++;
+                    if (since <= 7 * dayMs) active7d++;
+                    if (since <= 30 * dayMs) active30d++;
+                }
+            }
+
+            // Contas por papel real
+            let roleCompanies = 0;
+            let roleEncarregados = 0;
+            let roleWorkers = 0;
+            let roleOther = 0;
+            for (const u of authUsers) {
+                const uEmail = String(u.email ?? '').toLowerCase();
+                if (ADMIN_EMAILS.includes(uEmail)) continue;
+                if (ownerIds.has(u.id)) roleCompanies++;
+                else if (activeEncarregadoIds.has(u.id)) roleEncarregados++;
+                else if (workerIds.has(u.id) || u.user_metadata?.user_type === 'work') roleWorkers++;
+                else roleOther++;
+            }
+
+            // Turnos & Volume Financeiro
+            const jobsByStatus: Record<string, number> = { open: 0, in_progress: 0, completed: 0, cancelled: 0, other: 0 };
+            const jobsByDay = new Map<string, number>();
+            let openVolumeBRL = 0;
+            let openSlotsTotal = 0;
+            let totalSlotsAll = 0;
+            let jobsToday = 0;
+            let jobs7d = 0;
+
+            const companyStatsMap = new Map<string, {
+                id: string;
+                name: string;
+                encarregados: number;
+                openJobs: number;
+                completedJobs: number;
+                openVolume: number;
+                paidVolume: number;
+            }>();
+            for (const c of companies) {
+                companyStatsMap.set(c.id, {
+                    id: c.id,
+                    name: c.name || 'Sem nome',
+                    encarregados: 0,
+                    openJobs: 0,
+                    completedJobs: 0,
+                    openVolume: 0,
+                    paidVolume: 0,
                 });
             }
-            return result;
+            for (const m of members) {
+                if (m.role === 'encarregado' && m.status === 'active') {
+                    const entry = companyStatsMap.get(m.company_id);
+                    if (entry) entry.encarregados++;
+                }
+            }
+
+            for (const j of jobs) {
+                const st = String(j.status ?? 'other');
+                if (st in jobsByStatus) jobsByStatus[st]++;
+                else jobsByStatus.other++;
+
+                const slots = Math.max(1, Number(j.slots ?? 1));
+                const budget = Number(j.budget ?? 0);
+                totalSlotsAll += slots;
+
+                if (st === 'open') {
+                    openVolumeBRL += budget * slots;
+                    openSlotsTotal += slots;
+                }
+
+                const dk = toDayKeySP(j.created_at);
+                if (dk) {
+                    jobsByDay.set(dk, (jobsByDay.get(dk) ?? 0) + 1);
+                    if (dk === todayKey) jobsToday++;
+                }
+                const createdMs = Date.parse(j.created_at ?? '');
+                if (!Number.isNaN(createdMs) && nowMs - createdMs <= 7 * dayMs) jobs7d++;
+
+                const cs = companyStatsMap.get(j.company_id);
+                if (cs) {
+                    if (st === 'open') {
+                        cs.openJobs++;
+                        cs.openVolume += budget * slots;
+                    } else if (st === 'completed') {
+                        cs.completedJobs++;
+                    }
+                }
+            }
+
+            // Aplicações & Presença
+            const hiredApps = apps.filter((a: { status: string }) => a.status === 'hired' || a.status === 'completed').length;
+            const checkinsCount = apps.filter((a: { worker_checkin_at: string | null }) => !!a.worker_checkin_at).length;
+            const qrChecksOk = presence.filter((p: { qr_ok: boolean | null }) => p.qr_ok === true).length;
+
+            // Chamados 1->N vs SOS
+            const sosCalls = calls.filter((c: { origin: string | null }) => c.origin === 'sos').length;
+            const rosterCalls = calls.length - sosCalls;
+
+            // Pagamentos registrados (shift_payments)
+            let recordedTotalBRL = 0;
+            let confirmedByWorkerBRL = 0;
+            let pendingWorkerConfirmBRL = 0;
+            let recordedCount = 0;
+            let confirmedCount = 0;
+            let voidedCount = 0;
+
+            for (const p of payments) {
+                const amt = Number(p.amount ?? 0);
+                if (p.status === 'voided') {
+                    voidedCount++;
+                    continue;
+                }
+                if (p.status === 'recorded') {
+                    recordedCount++;
+                    recordedTotalBRL += amt;
+                    if (p.worker_confirmed_at) {
+                        confirmedCount++;
+                        confirmedByWorkerBRL += amt;
+                    } else {
+                        pendingWorkerConfirmBRL += amt;
+                    }
+                    const cs = companyStatsMap.get(p.company_id);
+                    if (cs) cs.paidVolume += amt;
+                }
+            }
+
+            // Copiloto IA (copilot_usage_daily)
+            let copilotReqTotal = 0;
+            let copilotReqToday = 0;
+            let copilotReq7d = 0;
+            let copilotReq30d = 0;
+            let copilotInputTokens = 0;
+            let copilotOutputTokens = 0;
+            const copilotUsers = new Set<string>();
+            const copilotByDay = new Map<string, { requests: number; tokens: number }>();
+            const copilotByUser = new Map<string, { requests: number; input: number; output: number }>();
+            const cut7d = lastNDaysKeys(7)[0];
+            const cut30d = lastNDaysKeys(30)[0];
+
+            for (const r of copilotRows) {
+                const reqs = Number(r.requests ?? 0);
+                const inp = Number(r.input_tokens ?? 0);
+                const out = Number(r.output_tokens ?? 0);
+                const day = String(r.day ?? '');
+
+                copilotReqTotal += reqs;
+                copilotInputTokens += inp;
+                copilotOutputTokens += out;
+                if (r.user_id) copilotUsers.add(r.user_id);
+
+                if (day === todayKey) copilotReqToday += reqs;
+                if (day >= cut7d) copilotReq7d += reqs;
+                if (day >= cut30d) copilotReq30d += reqs;
+
+                if (day) {
+                    const prev = copilotByDay.get(day) ?? { requests: 0, tokens: 0 };
+                    copilotByDay.set(day, { requests: prev.requests + reqs, tokens: prev.tokens + inp + out });
+                }
+                if (r.user_id) {
+                    const prevU = copilotByUser.get(r.user_id) ?? { requests: 0, input: 0, output: 0 };
+                    copilotByUser.set(r.user_id, {
+                        requests: prevU.requests + reqs,
+                        input: prevU.input + inp,
+                        output: prevU.output + out,
+                    });
+                }
+            }
+
+            const estimatedCostUsd =
+                (copilotInputTokens / 1_000_000) * INPUT_COST_PER_M_USD +
+                (copilotOutputTokens / 1_000_000) * OUTPUT_COST_PER_M_USD;
+            const estimatedCostBrl = estimatedCostUsd * USD_TO_BRL;
+
+            const topCopilotUsers = [...copilotByUser.entries()]
+                .sort((a, b) => b[1].requests - a[1].requests)
+                .slice(0, 8)
+                .map(([uid, u]) => {
+                    const info = authById.get(uid);
+                    const costUsd = (u.input / 1_000_000) * INPUT_COST_PER_M_USD + (u.output / 1_000_000) * OUTPUT_COST_PER_M_USD;
+                    return {
+                        user_id: uid,
+                        email: info?.email ?? uid.slice(0, 8),
+                        name: info?.name ?? '-',
+                        requests: u.requests,
+                        tokens: u.input + u.output,
+                        estimated_cost_brl: Number((costUsd * USD_TO_BRL).toFixed(4)),
+                    };
+                });
+
+            // Avisos (E-mail + Push)
+            const deliveryStats = {
+                email: { sent: 0, skipped_cap: 0, skipped_expired: 0, failed: 0, other: 0 },
+                push: { sent: 0, skipped_no_contact: 0, skipped_cap: 0, skipped_expired: 0, failed: 0, other: 0 },
+            };
+            for (const d of deliveries) {
+                const ch = d.channel === 'email' ? 'email' : d.channel === 'push' ? 'push' : null;
+                if (!ch) continue;
+                const st = String(d.status ?? '');
+                if (st === 'sent' || st === 'delivered' || st === 'opened') deliveryStats[ch].sent++;
+                else if (st === 'skipped_cap') deliveryStats[ch].skipped_cap++;
+                else if (st === 'skipped_expired') deliveryStats[ch].skipped_expired++;
+                else if (st === 'failed') deliveryStats[ch].failed++;
+                else if (ch === 'push' && st === 'skipped_no_contact') deliveryStats.push.skipped_no_contact++;
+                else deliveryStats[ch].other++;
+            }
+
+            // Analytics top events (30d)
+            const eventCounts = new Map<string, number>();
+            const analyticsUsers30d = new Set<string>();
+            for (const ev of analytics) {
+                const et = String(ev.event_type ?? 'unknown');
+                eventCounts.set(et, (eventCounts.get(et) ?? 0) + 1);
+                if (ev.user_id) analyticsUsers30d.add(ev.user_id);
+            }
+            const topAnalyticsEvents = [...eventCounts.entries()]
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 10)
+                .map(([event_type, count]) => ({ event_type, count }));
+
+            // Série diária 14 dias
+            const dailySeries = days14.map(day => ({
+                day,
+                label: `${day.slice(8, 10)}/${day.slice(5, 7)}`,
+                signups: signupsByDay.get(day) ?? 0,
+                jobs: jobsByDay.get(day) ?? 0,
+                copilotRequests: copilotByDay.get(day)?.requests ?? 0,
+                copilotTokens: copilotByDay.get(day)?.tokens ?? 0,
+            }));
+
+            // Top Empresas
+            const topCompanies = [...companyStatsMap.values()]
+                .sort((a, b) => (b.openJobs + b.completedJobs) - (a.openJobs + a.completedJobs) || b.openVolume - a.openVolume)
+                .slice(0, 10);
+
+            // Últimos 15 turnos
+            const recentJobs = jobs.slice(0, 15).map((j: {
+                id: string; company_id: string; title: string; status: string;
+                budget: number; slots: number; start_date: string | null; created_at: string;
+            }) => ({
+                id: j.id,
+                title: j.title,
+                company_name: companyById.get(j.company_id)?.name ?? 'Empresa',
+                status: j.status,
+                budget: Number(j.budget ?? 0),
+                slots: Math.max(1, Number(j.slots ?? 1)),
+                start_date: j.start_date,
+                created_at: j.created_at,
+            }));
+
+            return new Response(JSON.stringify({
+                overview: {
+                    generatedAt: new Date().toISOString(),
+                    users: {
+                        total: authUsers.length,
+                        confirmedEmails,
+                        newToday,
+                        new7d,
+                        new30d,
+                        active24h,
+                        active7d,
+                        active30d,
+                        roles: {
+                            companies: roleCompanies,
+                            encarregados: roleEncarregados,
+                            waitingEncarregados,
+                            workers: roleWorkers,
+                            other: roleOther,
+                        },
+                    },
+                    operations: {
+                        totalJobs: jobs.length,
+                        jobsToday,
+                        jobs7d,
+                        jobsByStatus,
+                        openSlotsTotal,
+                        totalSlotsAll,
+                        hiredApps,
+                        fillRatePct: totalSlotsAll > 0 ? Math.min(100, Math.round((hiredApps / totalSlotsAll) * 100)) : 0,
+                        rosterCalls,
+                        sosCalls,
+                        checkinsCount,
+                        presenceChecksTotal: presence.length,
+                        qrChecksOk,
+                        sheetExportsCount: exportsRes.count ?? 0,
+                    },
+                    financial: {
+                        openVolumeBRL: Number(openVolumeBRL.toFixed(2)),
+                        recordedTotalBRL: Number(recordedTotalBRL.toFixed(2)),
+                        confirmedByWorkerBRL: Number(confirmedByWorkerBRL.toFixed(2)),
+                        pendingWorkerConfirmBRL: Number(pendingWorkerConfirmBRL.toFixed(2)),
+                        recordedCount,
+                        confirmedCount,
+                        voidedCount,
+                    },
+                    copilot: {
+                        requestsTotal: copilotReqTotal,
+                        requestsToday: copilotReqToday,
+                        requests7d: copilotReq7d,
+                        requests30d: copilotReq30d,
+                        uniqueUsers: copilotUsers.size,
+                        inputTokens: copilotInputTokens,
+                        outputTokens: copilotOutputTokens,
+                        estimatedCostUsd: Number(estimatedCostUsd.toFixed(4)),
+                        estimatedCostBrl: Number(estimatedCostBrl.toFixed(2)),
+                        topUsers: topCopilotUsers,
+                    },
+                    notices: {
+                        channels: channelSettings,
+                        deliveries: deliveryStats,
+                        pushDevicesTotal: pushSubs.length,
+                        pushUniqueUsers: new Set(pushSubs.map((s: { user_id: string }) => s.user_id)).size,
+                    },
+                    analytics: {
+                        events30d: analytics.length,
+                        uniqueUsers30d: analyticsUsers30d.size,
+                        topEvents: topAnalyticsEvents,
+                    },
+                    dailySeries,
+                    topCompanies,
+                    recentJobs,
+                },
+            }), {
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            });
         }
 
+        // =========================================================================
+        // ACTION: users (lista enriquecida com papel real e vínculo empresa/encarregado)
+        // =========================================================================
         if (action === 'users') {
-            const { data: { users }, error } = await supabaseAdmin.auth.admin.listUsers({ perPage: 100 });
-            if (error) throw error;
-
-            const [workersRes, companiesRes, walletsRes] = await Promise.all([
-                supabaseAdmin.from('workers').select('user_id, full_name, skills, city, state'),
-                supabaseAdmin.from('companies').select('user_id, company_name, contact_name, sector'),
-                supabaseAdmin.from('wallets').select('user_id, balance, user_type'),
+            const [authUsers, workersRes, companiesRes, membersRes] = await Promise.all([
+                listAllAuthUsers(supabaseAdmin),
+                supabaseAdmin.from('workers').select('id, full_name, primary_role, city, completed_jobs_count, onboarding_completed'),
+                supabaseAdmin.from('companies').select('id, owner_id, name, city, onboarding_completed'),
+                supabaseAdmin.from('company_members').select('company_id, user_id, role, status, confirmed_at, display_name'),
             ]);
 
-            const workersMap = new Map((workersRes.data || []).map(w => [w.user_id, w]));
-            const companiesMap = new Map((companiesRes.data || []).map(c => [c.user_id, c]));
-            const walletsMap = new Map((walletsRes.data || []).map(w => [w.user_id, w]));
+            const workersMap = new Map((workersRes.data ?? []).map((w: { id: string }) => [w.id, w]));
+            const companyById = new Map((companiesRes.data ?? []).map((c: { id: string; name: string }) => [c.id, c]));
+            const companyByOwner = new Map(
+                (companiesRes.data ?? []).map((c: { id: string; owner_id: string | null }) => [c.owner_id || c.id, c]),
+            );
+            const encarregadoMap = new Map<string, { company_name: string; confirmed: boolean; display_name: string | null }>();
+            for (const m of (membersRes.data ?? [])) {
+                if (m.user_id && m.role === 'encarregado' && m.status === 'active') {
+                    const comp = companyById.get(m.company_id) as { name?: string } | undefined;
+                    encarregadoMap.set(m.user_id, {
+                        company_name: comp?.name ?? 'Empresa',
+                        confirmed: !!m.confirmed_at,
+                        display_name: m.display_name ?? null,
+                    });
+                }
+            }
 
-            const enrichedUsers = users.map(u => ({
-                id: u.id,
-                email: u.email,
-                user_type: u.user_metadata?.user_type || 'unknown',
-                full_name: u.user_metadata?.full_name || '',
-                created_at: u.created_at,
-                email_confirmed_at: u.email_confirmed_at,
-                last_sign_in_at: u.last_sign_in_at,
-                profile: workersMap.get(u.id) || companiesMap.get(u.id) || null,
-                balance: walletsMap.get(u.id)?.balance || 0,
-            }));
+            const enrichedUsers = authUsers
+                .map(u => {
+                    const email = String(u.email ?? '');
+                    const isAdmin = ADMIN_EMAILS.includes(email.toLowerCase());
+                    const ownCompany = companyByOwner.get(u.id) as { name?: string; city?: string; onboarding_completed?: boolean } | undefined;
+                    const enc = encarregadoMap.get(u.id);
+                    const worker = workersMap.get(u.id) as { full_name?: string; primary_role?: string; city?: string; completed_jobs_count?: number } | undefined;
+
+                    let role: 'admin' | 'company' | 'encarregado' | 'worker' | 'other' = 'other';
+                    let displayName = String(u.user_metadata?.full_name ?? '');
+                    let detail = '';
+
+                    if (isAdmin) {
+                        role = 'admin';
+                        displayName = displayName || 'SysAdmin';
+                        detail = 'Administrador';
+                    } else if (ownCompany) {
+                        role = 'company';
+                        displayName = ownCompany.name || displayName || 'Empresa sem nome';
+                        detail = ownCompany.onboarding_completed ? (ownCompany.city || 'Empresa ativa') : 'Onboarding pendente';
+                    } else if (enc) {
+                        role = 'encarregado';
+                        displayName = enc.display_name || displayName || 'Encarregado';
+                        detail = `${enc.company_name}${enc.confirmed ? '' : ' (aguardando aprovação)'}`;
+                    } else if (worker || u.user_metadata?.user_type === 'work') {
+                        role = 'worker';
+                        displayName = worker?.full_name || displayName || 'Freela';
+                        detail = [worker?.primary_role, worker?.city].filter(Boolean).join(' · ') || 'Perfil em cadastro';
+                    }
+
+                    return {
+                        id: u.id,
+                        email,
+                        role,
+                        user_type: String(u.user_metadata?.user_type ?? 'unknown'),
+                        full_name: displayName,
+                        detail,
+                        completed_jobs_count: worker?.completed_jobs_count ?? 0,
+                        created_at: u.created_at,
+                        email_confirmed_at: u.email_confirmed_at,
+                        last_sign_in_at: u.last_sign_in_at,
+                    };
+                })
+                .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 
             return new Response(JSON.stringify({ users: enrichedUsers }), {
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' },
             });
         }
 
-        if (action === 'escrows') {
-            const { data, error } = await supabaseAdmin
-                .from('escrow_transactions')
-                .select('*, job:jobs(title, company_id)')
-                .order('created_at', { ascending: false })
-                .limit(50);
-
-            if (error) throw error;
-
-            // Enrich with wallet owner info
-            const walletMap = await buildWalletUserMap();
-
-            const enriched = (data || []).map(e => ({
-                ...e,
-                company_info: walletMap.get(e.company_wallet_id) || null,
-                worker_info: e.worker_wallet_id ? walletMap.get(e.worker_wallet_id) || null : null,
-            }));
-
-            return new Response(JSON.stringify({ escrows: enriched }), {
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-            });
-        }
-
-        if (action === 'stats') {
-            // Fetch Asaas real balance in parallel with DB queries
-            let asaasBalance = null;
-            try {
-                const asaasRes = await fetch(`${ASAAS_API_URL}/finance/balance`, {
-                    headers: getAsaasHeaders(),
-                });
-                if (asaasRes.ok) {
-                    const asaasData = await asaasRes.json();
-                    asaasBalance = {
-                        currentBalance: asaasData.balance ?? 0,
-                        pendingBalance: asaasData.statistics?.pending ?? 0,
-                        totalBalance: (asaasData.balance ?? 0) + (asaasData.statistics?.pending ?? 0),
-                    };
-                }
-            } catch (e) {
-                console.error('Failed to fetch Asaas balance:', e);
-            }
-
-            const [workersRes, companiesRes, jobsRes, escrowReserved, escrowReleased, walletsRes, txRes] = await Promise.all([
-                supabaseAdmin.from('workers').select('id', { count: 'exact', head: true }),
-                supabaseAdmin.from('companies').select('id', { count: 'exact', head: true }),
-                supabaseAdmin.from('jobs').select('id', { count: 'exact', head: true }),
-                supabaseAdmin.from('escrow_transactions').select('amount').eq('status', 'reserved'),
-                supabaseAdmin.from('escrow_transactions').select('amount').eq('status', 'released'),
-                supabaseAdmin.from('wallets').select('balance, user_type'),
-                supabaseAdmin.from('wallet_transactions')
-                    .select('*, wallet:wallets(user_id, user_type)')
-                    .order('created_at', { ascending: false })
-                    .limit(50),
-            ]);
-
-            const reservedTotal = (escrowReserved.data || []).reduce((s: number, e: { amount: number }) => s + Number(e.amount), 0);
-            const releasedTotal = (escrowReleased.data || []).reduce((s: number, e: { amount: number }) => s + Number(e.amount), 0);
-            const dbTotalBalance = (walletsRes.data || []).reduce((s: number, w: { balance: number }) => s + Number(w.balance), 0);
-            const workerBalances = (walletsRes.data || []).filter((w: { user_type: string }) => w.user_type === 'worker').reduce((s: number, w: { balance: number }) => s + Number(w.balance), 0);
-            const companyBalances = (walletsRes.data || []).filter((w: { user_type: string }) => w.user_type === 'company').reduce((s: number, w: { balance: number }) => s + Number(w.balance), 0);
-
-            // Enrich transactions with user email/name
-            const walletMap = await buildWalletUserMap();
-
-            const enrichedTx = (txRes.data || []).map(tx => ({
-                ...tx,
-                user_info: walletMap.get(tx.wallet_id) || null,
-            }));
-
-            return new Response(JSON.stringify({
-                stats: {
-                    totalWorkers: workersRes.count || 0,
-                    totalCompanies: companiesRes.count || 0,
-                    totalJobs: jobsRes.count || 0,
-                    totalEscrowReserved: reservedTotal,
-                    totalEscrowReleased: releasedTotal,
-                    dbTotalBalance,
-                    workerBalances,
-                    companyBalances,
-                    asaas: asaasBalance,
-                },
-                transactions: enrichedTx,
-            }), {
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-            });
-        }
-
-        // Admin: create PIX deposit on Asaas for any user
-        if (action === 'create_deposit') {
-            const { user_id, amount } = body;
-            if (!user_id || !amount) throw new Error('user_id and amount required');
-            if (typeof amount !== 'number') {
-                return new Response(JSON.stringify({ error: 'Amount must be a number' }), {
-                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400
-                });
-            }
-            if (amount <= 0) {
-                return new Response(JSON.stringify({ error: 'Amount must be positive' }), {
-                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400
-                });
-            }
-
-            const { data: wallet } = await supabaseAdmin
-                .from('wallets').select('id, asaas_customer_id').eq('user_id', user_id).single();
-            if (!wallet) throw new Error('Wallet not found for user');
-
-            if (!wallet.asaas_customer_id) throw new Error('User has no Asaas customer ID. They need to deposit via frontend first to register CPF.');
-
-            const dueDate = new Date();
-            dueDate.setDate(dueDate.getDate() + 1);
-
-            const paymentRes = await fetch(`${ASAAS_API_URL}/payments`, {
-                method: 'POST',
-                headers: getAsaasHeaders(),
-                body: JSON.stringify({
-                    customer: wallet.asaas_customer_id,
-                    billingType: 'PIX',
-                    value: Math.round(amount * 100) / 100,
-                    dueDate: dueDate.toISOString().split('T')[0],
-                    description: 'Deposito de Creditos - Worki (Admin)',
-                    externalReference: user_id,
-                }),
-            });
-            const paymentData = await paymentRes.json();
-            if (!paymentRes.ok) throw new Error(paymentData.errors?.[0]?.description || 'Asaas error');
-
-            return new Response(JSON.stringify({
-                success: true,
-                paymentId: paymentData.id,
-                invoiceUrl: paymentData.invoiceUrl,
-                value: paymentData.value,
-                status: paymentData.status,
-            }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-        }
-
-        // Admin: manually credit a wallet (simulate webhook for testing)
-        if (action === 'admin_credit') {
-            const { user_id, amount, payment_id } = body;
-            if (!user_id || !amount) throw new Error('user_id and amount required');
-            if (typeof amount !== 'number') {
-                return new Response(JSON.stringify({ error: 'Amount must be a number' }), {
-                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400
-                });
-            }
-            if (amount <= 0) {
-                return new Response(JSON.stringify({ error: 'Amount must be positive' }), {
-                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400
-                });
-            }
-
-            const refId = payment_id || `admin-credit-${Date.now()}`;
-            const { data, error } = await supabaseAdmin.rpc('credit_deposit', {
-                p_user_id: user_id,
-                p_amount: amount,
-                p_payment_id: refId,
-                p_description: 'Deposito via Pix (Admin)',
-            });
-            if (error) throw error;
-
-            // Get updated balance
-            const { data: wallet } = await supabaseAdmin
-                .from('wallets').select('balance').eq('user_id', user_id).single();
-
-            return new Response(JSON.stringify({
-                success: true,
-                credited: data,
-                new_balance: wallet?.balance || 0,
-                reference_id: refId,
-            }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-        }
-
+        // =========================================================================
+        // ACTION: impersonate_user (SysAdmin "Entrar como")
+        // =========================================================================
         if (action === 'impersonate_user') {
             const targetEmail = String(body.target_email ?? '').trim().toLowerCase();
             const reason = String(body.reason ?? 'Suporte SysAdmin').trim().slice(0, 200);
@@ -379,54 +697,6 @@ serve(async (req) => {
                 email: targetEmail,
                 type: 'magiclink',
             }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-        }
-
-        if (action === 'financial_summary') {
-            // Fetch Asaas real balance
-            let asaasBalance = null;
-            try {
-                const asaasRes = await fetch(`${ASAAS_API_URL}/finance/balance`, {
-                    headers: getAsaasHeaders(),
-                });
-                if (asaasRes.ok) {
-                    const asaasData = await asaasRes.json();
-                    asaasBalance = {
-                        currentBalance: asaasData.balance ?? 0,
-                        pendingBalance: asaasData.statistics?.pending ?? 0,
-                    };
-                }
-            } catch (e) {
-                console.error('Failed to fetch Asaas balance:', e);
-            }
-
-            const [walletsRes, escrowReservedRes, platformFeeRes, depositsRes, withdrawalsRes] = await Promise.all([
-                supabaseAdmin.from('wallets').select('balance'),
-                supabaseAdmin.from('escrow_transactions').select('amount').eq('status', 'reserved'),
-                supabaseAdmin.from('wallet_transactions').select('amount').eq('type', 'platform_fee'),
-                supabaseAdmin.from('wallet_transactions').select('id').eq('type', 'credit'),
-                supabaseAdmin.from('wallet_transactions').select('id').eq('type', 'debit'),
-            ]);
-
-            const totalWalletBalances = (walletsRes.data || []).reduce((s: number, w: { balance: number }) => s + Number(w.balance), 0);
-            const totalEscrowReserved = (escrowReservedRes.data || []).reduce((s: number, e: { amount: number }) => s + Number(e.amount), 0);
-            const totalPlatformFees = (platformFeeRes.data || []).reduce((s: number, t: { amount: number }) => s + Math.abs(Number(t.amount)), 0);
-            const depositCount = (depositsRes.data || []).length;
-            const withdrawalCount = (withdrawalsRes.data || []).length;
-            const estimatedAsaasCost = (depositCount + withdrawalCount) * 1.99;
-            const netProfit = totalPlatformFees - estimatedAsaasCost;
-
-            return new Response(JSON.stringify({
-                asaas: asaasBalance,
-                totalWalletBalances,
-                totalEscrowReserved,
-                totalPlatformFees,
-                depositCount,
-                withdrawalCount,
-                estimatedAsaasCost: parseFloat(estimatedAsaasCost.toFixed(2)),
-                netProfit: parseFloat(netProfit.toFixed(2)),
-            }), {
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-            });
         }
 
         return new Response(JSON.stringify({ error: 'Invalid action' }), {
