@@ -879,8 +879,7 @@ export default function Onboarding() {
           <div className="text-center md:text-left">
             <p className="text-xl font-black tracking-tight">Workyn.</p>
             <p className="text-xs text-slate-500 mt-1">
-              &copy; {new Date().getFullYear()} Workyn. Escala de freelas com IA, presença e
-              pagamentos organizados.
+              &copy; {new Date().getFullYear()} Workyn. Gestão de freelas, presença e diárias em um só lugar.
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-x-2 gap-y-1 text-sm font-bold">
