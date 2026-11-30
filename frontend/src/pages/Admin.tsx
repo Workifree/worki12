@@ -46,6 +46,8 @@ const LOCKOUT_DURATION_MS = 60_000;
 
 interface AdminOverview {
     generatedAt: string;
+    includeDemo?: boolean;
+    hiddenDemoUsersCount?: number;
     users: {
         total: number;
         confirmedEmails: number;
@@ -96,15 +98,27 @@ interface AdminOverview {
         uniqueUsers: number;
         inputTokens: number;
         outputTokens: number;
-        estimatedCostUsd: number;
-        estimatedCostBrl: number;
+        openrouter: {
+            connected: boolean;
+            label: string | null;
+            usageTotalUsd: number;
+            usageDailyUsd: number;
+            usageWeeklyUsd: number;
+            usageMonthlyUsd: number;
+            limitUsd: number | null;
+            limitRemainingUsd: number | null;
+            creditsTotalUsd: number | null;
+            creditsRemainingUsd: number | null;
+            error: string | null;
+        };
         topUsers: {
             user_id: string;
             email: string;
             name: string;
             requests: number;
+            input_tokens: number;
+            output_tokens: number;
             tokens: number;
-            estimated_cost_brl: number;
         }[];
     };
     notices: {
@@ -175,6 +189,10 @@ function formatDate(d: string | null) {
     });
 }
 
+function formatUSD(v: number) {
+    return `US$ ${v.toFixed(v < 1 && v > 0 ? 4 : 2)}`;
+}
+
 function formatCompact(n: number) {
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
     if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
@@ -206,6 +224,7 @@ export default function Admin() {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [tab, setTab] = useState<Tab>('overview');
+    const [includeDemo, setIncludeDemo] = useState(false);
     const [overview, setOverview] = useState<AdminOverview | null>(null);
     const [users, setUsers] = useState<AdminUser[]>([]);
     const [failed, setFailed] = useState<Partial<Record<Tab, boolean>>>({});
@@ -215,21 +234,21 @@ export default function Admin() {
     const [lockoutUntil, setLockoutUntil] = useState(0);
     const [cooldownSeconds, setCooldownSeconds] = useState(0);
 
-    const loadOverview = useCallback(async () => {
+    const loadOverview = useCallback(async (withDemo = includeDemo) => {
         try {
-            const data = await invokeFunction<{ overview: AdminOverview }>('admin-data', { action: 'overview' });
+            const data = await invokeFunction<{ overview: AdminOverview }>('admin-data', { action: 'overview', includeDemo: withDemo });
             setOverview(data.overview);
             setFailed(f => ({ ...f, overview: false, ai_notices: false }));
         } catch (err) {
             logError('Failed to load admin overview', err);
             setFailed(f => ({ ...f, overview: true, ai_notices: true }));
         }
-    }, []);
+    }, [includeDemo]);
 
-    const loadUsers = useCallback(async () => {
+    const loadUsers = useCallback(async (withDemo = includeDemo) => {
         setLoadingTab(true);
         try {
-            const data = await invokeFunction<{ users: AdminUser[] }>('admin-data', { action: 'users' });
+            const data = await invokeFunction<{ users: AdminUser[] }>('admin-data', { action: 'users', includeDemo: withDemo });
             setUsers(data.users);
             setFailed(f => ({ ...f, users: false }));
         } catch (err) {
@@ -237,7 +256,18 @@ export default function Admin() {
             setFailed(f => ({ ...f, users: true }));
         }
         setLoadingTab(false);
-    }, []);
+    }, [includeDemo]);
+
+    const toggleDemo = async () => {
+        const next = !includeDemo;
+        setIncludeDemo(next);
+        setRefreshing(true);
+        await Promise.all([
+            loadOverview(next),
+            users.length > 0 || tab === 'users' ? loadUsers(next) : Promise.resolve(),
+        ]);
+        setRefreshing(false);
+    };
 
     const handleRefresh = async () => {
         setRefreshing(true);
@@ -441,15 +471,31 @@ export default function Admin() {
                         </div>
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={handleRefresh}
-                        disabled={refreshing}
-                        className="inline-flex min-h-11 items-center gap-2 px-4 text-sm font-bold border-2 border-black bg-white rounded-xl hover:bg-slate-100 disabled:opacity-50 shadow-brutal-xs"
-                    >
-                        <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
-                        Atualizar dados
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => void toggleDemo()}
+                            disabled={refreshing}
+                            className={`inline-flex min-h-11 items-center gap-2 px-3.5 text-xs font-bold border-2 border-black rounded-xl transition-colors disabled:opacity-50 ${
+                                includeDemo
+                                    ? 'bg-indigo-600 text-white'
+                                    : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                            }`}
+                        >
+                            {includeDemo
+                                ? 'Mostrando Demo + Reais'
+                                : `Somente reais${overview?.hiddenDemoUsersCount ? ` (${overview.hiddenDemoUsersCount} demo ocultas)` : ''}`}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleRefresh}
+                            disabled={refreshing}
+                            className="inline-flex min-h-11 items-center gap-2 px-4 text-sm font-bold border-2 border-black bg-white rounded-xl hover:bg-slate-100 disabled:opacity-50 shadow-brutal-xs"
+                        >
+                            <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
+                            Atualizar dados
+                        </button>
+                    </div>
                 </header>
 
                 {/* Navigation Tabs */}
@@ -555,9 +601,11 @@ function OverviewTab({ overview }: { overview: AdminOverview }) {
                 <KpiCard
                     icon={<Sparkles size={20} />}
                     accent="bg-violet-600 text-white"
-                    label="Copiloto IA (custo est.)"
-                    value={formatBRL(copilot.estimatedCostBrl)}
-                    sub={`${copilot.requestsTotal} reqs (${copilot.requests7d} em 7d) · ${copilot.uniqueUsers} usuários`}
+                    label="Copiloto IA (OpenRouter real)"
+                    value={copilot.openrouter.connected ? formatUSD(copilot.openrouter.usageTotalUsd) : '—'}
+                    sub={copilot.openrouter.connected
+                        ? `Hoje: ${formatUSD(copilot.openrouter.usageDailyUsd)} · Mês: ${formatUSD(copilot.openrouter.usageMonthlyUsd)} · ${copilot.requestsTotal} reqs`
+                        : (copilot.openrouter.error || 'OpenRouter indisponível')}
                 />
                 <KpiCard
                     icon={<Bell size={20} />}
@@ -738,9 +786,11 @@ function AiNoticesTab({ overview }: { overview: AdminOverview }) {
                 <KpiCard
                     icon={<DollarSign size={20} />}
                     accent="bg-[#0F172A] text-white"
-                    label="Custo estimado IA"
-                    value={formatBRL(copilot.estimatedCostBrl)}
-                    sub={`US$ ${copilot.estimatedCostUsd.toFixed(4)} (ref. Haiku OpenRouter)`}
+                    label="Custo real OpenRouter"
+                    value={copilot.openrouter.connected ? formatUSD(copilot.openrouter.usageTotalUsd) : '—'}
+                    sub={copilot.openrouter.connected
+                        ? `Hoje ${formatUSD(copilot.openrouter.usageDailyUsd)} · Semana ${formatUSD(copilot.openrouter.usageWeeklyUsd)} · Mês ${formatUSD(copilot.openrouter.usageMonthlyUsd)}${copilot.openrouter.creditsRemainingUsd !== null ? ` · Saldo ${formatUSD(copilot.openrouter.creditsRemainingUsd)}` : ''}`
+                        : (copilot.openrouter.error || 'Falha ao consultar OpenRouter')}
                 />
                 <KpiCard
                     icon={<UserCheck size={20} />}
@@ -776,8 +826,8 @@ function AiNoticesTab({ overview }: { overview: AdminOverview }) {
                                     <tr className="border-b-2 border-black text-left text-slate-600">
                                         <th className="py-2 font-bold">Usuário</th>
                                         <th className="py-2 font-bold text-right">Reqs</th>
-                                        <th className="py-2 font-bold text-right">Tokens</th>
-                                        <th className="py-2 font-bold text-right">Custo est.</th>
+                                        <th className="py-2 font-bold text-right">Entrada</th>
+                                        <th className="py-2 font-bold text-right">Saída</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -788,8 +838,8 @@ function AiNoticesTab({ overview }: { overview: AdminOverview }) {
                                                 <p className="text-[11px] font-mono text-slate-500 truncate max-w-[180px]">{u.email}</p>
                                             </td>
                                             <td className="py-2.5 text-right font-black text-violet-700">{u.requests}</td>
-                                            <td className="py-2.5 text-right font-semibold text-slate-700">{formatCompact(u.tokens)}</td>
-                                            <td className="py-2.5 text-right font-bold whitespace-nowrap">{formatBRL(u.estimated_cost_brl)}</td>
+                                            <td className="py-2.5 text-right font-semibold text-slate-700">{formatCompact(u.input_tokens)}</td>
+                                            <td className="py-2.5 text-right font-bold text-slate-900">{formatCompact(u.output_tokens)}</td>
                                         </tr>
                                     ))}
                                 </tbody>

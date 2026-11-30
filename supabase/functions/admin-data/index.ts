@@ -9,10 +9,112 @@ const ADMIN_EMAILS = (Deno.env.get('ADMIN_EMAILS') ?? '')
     .map(e => e.trim().toLowerCase())
     .filter(e => e.length > 0);
 
-// Referência de preço estimada (Claude Haiku via OpenRouter): $0.80 / 1M input, $4.00 / 1M output.
-const INPUT_COST_PER_M_USD = 0.8;
-const OUTPUT_COST_PER_M_USD = 4.0;
-const USD_TO_BRL = 5.8;
+interface OpenRouterRealUsage {
+    connected: boolean;
+    label: string | null;
+    usageTotalUsd: number;
+    usageDailyUsd: number;
+    usageWeeklyUsd: number;
+    usageMonthlyUsd: number;
+    limitUsd: number | null;
+    limitRemainingUsd: number | null;
+    creditsTotalUsd: number | null;
+    creditsRemainingUsd: number | null;
+    error: string | null;
+}
+
+async function fetchOpenRouterRealUsage(): Promise<OpenRouterRealUsage> {
+    const apiKey = (Deno.env.get('COPILOT_LLM_API_KEY') || Deno.env.get('secret-openrouter') || '').trim();
+    if (!apiKey) {
+        return {
+            connected: false,
+            label: null,
+            usageTotalUsd: 0,
+            usageDailyUsd: 0,
+            usageWeeklyUsd: 0,
+            usageMonthlyUsd: 0,
+            limitUsd: null,
+            limitRemainingUsd: null,
+            creditsTotalUsd: null,
+            creditsRemainingUsd: null,
+            error: 'Chave OpenRouter não configurada',
+        };
+    }
+
+    const headers = { Authorization: `Bearer ${apiKey}` };
+    try {
+        const [keyRes, creditsRes] = await Promise.all([
+            fetch('https://openrouter.ai/api/v1/auth/key', { headers, signal: AbortSignal.timeout(6000) }),
+            fetch('https://openrouter.ai/api/v1/credits', { headers, signal: AbortSignal.timeout(6000) }).catch(() => null),
+        ]);
+
+        if (!keyRes.ok) {
+            return {
+                connected: false,
+                label: null,
+                usageTotalUsd: 0,
+                usageDailyUsd: 0,
+                usageWeeklyUsd: 0,
+                usageMonthlyUsd: 0,
+                limitUsd: null,
+                limitRemainingUsd: null,
+                creditsTotalUsd: null,
+                creditsRemainingUsd: null,
+                error: `OpenRouter HTTP ${keyRes.status}`,
+            };
+        }
+
+        const keyJson = await keyRes.json();
+        const k = keyJson?.data ?? {};
+
+        let creditsTotalUsd: number | null = null;
+        let creditsRemainingUsd: number | null = null;
+        if (creditsRes && creditsRes.ok) {
+            const cJson = await creditsRes.json().catch(() => null);
+            const c = cJson?.data;
+            if (c && typeof c.total_credits === 'number') {
+                creditsTotalUsd = Number(c.total_credits);
+                const totalUsage = typeof c.total_usage === 'number' ? Number(c.total_usage) : Number(k.usage ?? 0);
+                creditsRemainingUsd = Math.max(0, Number((creditsTotalUsd - totalUsage).toFixed(4)));
+            }
+        }
+
+        return {
+            connected: true,
+            label: typeof k.label === 'string' ? k.label : null,
+            usageTotalUsd: Number(k.usage ?? 0),
+            usageDailyUsd: Number(k.usage_daily ?? 0),
+            usageWeeklyUsd: Number(k.usage_weekly ?? 0),
+            usageMonthlyUsd: Number(k.usage_monthly ?? 0),
+            limitUsd: typeof k.limit === 'number' ? Number(k.limit) : null,
+            limitRemainingUsd: typeof k.limit_remaining === 'number' ? Number(k.limit_remaining) : null,
+            creditsTotalUsd,
+            creditsRemainingUsd,
+            error: null,
+        };
+    } catch (err) {
+        return {
+            connected: false,
+            label: null,
+            usageTotalUsd: 0,
+            usageDailyUsd: 0,
+            usageWeeklyUsd: 0,
+            usageMonthlyUsd: 0,
+            limitUsd: null,
+            limitRemainingUsd: null,
+            creditsTotalUsd: null,
+            creditsRemainingUsd: null,
+            error: err instanceof Error ? err.message : 'Erro ao consultar OpenRouter',
+        };
+    }
+}
+
+const DEMO_DOMAINS = ['@demo.worki.test', '@worki.test', '@mailinator.com'];
+
+function isDemoOrTestEmail(email: string | null | undefined): boolean {
+    const e = String(email ?? '').trim().toLowerCase();
+    return DEMO_DOMAINS.some(d => e.endsWith(d));
+}
 
 // Comparação em tempo constante (via digest SHA-256 de tamanho fixo) do token com a chave service_role.
 async function isServiceRoleToken(token: string): Promise<boolean> {
@@ -146,6 +248,7 @@ serve(async (req) => {
         // ACTION: overview (SOTA — visão completa do Workyn atual)
         // =========================================================================
         if (action === 'overview' || action === 'stats') {
+            const includeDemo = body.includeDemo === true;
             const nowMs = Date.now();
             const dayMs = 86_400_000;
             const todayKey = toDayKeySP(new Date(nowMs).toISOString())!;
@@ -168,6 +271,7 @@ serve(async (req) => {
                 pushSubsRes,
                 channelSettingsRes,
                 analyticsRes,
+                openrouterUsage,
             ] = await Promise.all([
                 listAllAuthUsers(supabaseAdmin),
                 supabaseAdmin.from('companies').select('id, name, owner_id, city, onboarding_completed, created_at, anonymized_at'),
@@ -175,30 +279,81 @@ serve(async (req) => {
                 supabaseAdmin.from('workers').select('id, full_name, city, primary_role, onboarding_completed, completed_jobs_count, created_at, anonymized_at'),
                 supabaseAdmin.from('jobs').select('id, company_id, title, status, budget, slots, start_date, created_at, category, responsible_id').order('created_at', { ascending: false }).limit(2000),
                 supabaseAdmin.from('applications').select('id, job_id, worker_id, status, worker_checkin_at, worker_checkout_at, created_at').limit(3000),
-                supabaseAdmin.from('shift_calls').select('id, origin, status, targets_count, created_at, first_claim_at').limit(2000),
+                supabaseAdmin.from('shift_calls').select('id, company_id, origin, status, targets_count, created_at, first_claim_at').limit(2000),
                 supabaseAdmin.from('shift_payments').select('id, company_id, worker_id, amount, status, worker_confirmed_at, paid_at, created_at').limit(3000),
-                supabaseAdmin.from('presence_checks').select('id, kind, result, qr_ok, created_at').limit(3000),
+                supabaseAdmin.from('presence_checks').select('id, job_id, worker_id, kind, result, qr_ok, created_at').limit(3000),
                 supabaseAdmin.from('payment_sheet_exports').select('id', { count: 'exact', head: true }),
                 supabaseAdmin.from('copilot_usage_daily').select('user_id, day, requests, input_tokens, output_tokens').order('day', { ascending: false }).limit(2000),
                 supabaseAdmin.from('notice_deliveries').select('channel, status, sent_at, opened_at').limit(5000),
                 supabaseAdmin.from('push_subscriptions').select('id, user_id, last_success_at, failed_count'),
                 supabaseAdmin.from('notice_channel_settings').select('channel, enabled, daily_cap'),
                 supabaseAdmin.from('analytics_events').select('event_type, user_id, created_at').gte('created_at', days30AgoIso).limit(3000),
+                fetchOpenRouterRealUsage(),
             ]);
 
-            const companies = (companiesRes.data ?? []).filter((c: { anonymized_at: string | null }) => !c.anonymized_at);
-            const members = membersRes.data ?? [];
-            const workers = (workersRes.data ?? []).filter((w: { anonymized_at: string | null }) => !w.anonymized_at);
-            const jobs = jobsRes.data ?? [];
-            const apps = appsRes.data ?? [];
-            const calls = callsRes.data ?? [];
-            const payments = paymentsRes.data ?? [];
-            const presence = presenceRes.data ?? [];
-            const copilotRows = copilotRes.data ?? [];
+            const demoUserIds = new Set<string>(
+                // deno-lint-ignore no-explicit-any
+                authUsers.filter((u: any) => isDemoOrTestEmail(u.email)).map((u: any) => u.id),
+            );
+            const filteredAuthUsers = includeDemo
+                ? authUsers
+                // deno-lint-ignore no-explicit-any
+                : authUsers.filter((u: any) => !demoUserIds.has(u.id));
+
+            const rawCompanies = (companiesRes.data ?? []).filter((c: { anonymized_at: string | null; name: string | null }) =>
+                !c.anonymized_at && c.name !== '[Empresa Deletada]',
+            );
+            const demoCompanyIds = new Set<string>(
+                // deno-lint-ignore no-explicit-any
+                rawCompanies.filter((c: any) => demoUserIds.has(c.owner_id || c.id)).map((c: any) => c.id),
+            );
+
+            const companies = includeDemo
+                ? rawCompanies
+                // deno-lint-ignore no-explicit-any
+                : rawCompanies.filter((c: any) => !demoCompanyIds.has(c.id));
+            const members = includeDemo
+                ? (membersRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (membersRes.data ?? []).filter((m: any) => !demoCompanyIds.has(m.company_id) && !demoUserIds.has(m.user_id));
+            const workers = (workersRes.data ?? []).filter((w: { id: string; anonymized_at: string | null }) =>
+                !w.anonymized_at && (includeDemo || !demoUserIds.has(w.id)),
+            );
+            const jobs = includeDemo
+                ? (jobsRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (jobsRes.data ?? []).filter((j: any) => !demoCompanyIds.has(j.company_id));
+            const validJobIds = new Set<string>(jobs.map((j: { id: string }) => j.id));
+            const apps = includeDemo
+                ? (appsRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (appsRes.data ?? []).filter((a: any) => validJobIds.has(a.job_id) && !demoUserIds.has(a.worker_id));
+            const calls = includeDemo
+                ? (callsRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (callsRes.data ?? []).filter((c: any) => !demoCompanyIds.has(c.company_id));
+            const payments = includeDemo
+                ? (paymentsRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (paymentsRes.data ?? []).filter((p: any) => !demoCompanyIds.has(p.company_id) && !demoUserIds.has(p.worker_id));
+            const presence = includeDemo
+                ? (presenceRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (presenceRes.data ?? []).filter((p: any) => validJobIds.has(p.job_id) && !demoUserIds.has(p.worker_id));
+            const copilotRows = includeDemo
+                ? (copilotRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (copilotRes.data ?? []).filter((r: any) => !demoUserIds.has(r.user_id));
             const deliveries = deliveriesRes.data ?? [];
-            const pushSubs = pushSubsRes.data ?? [];
+            const pushSubs = includeDemo
+                ? (pushSubsRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (pushSubsRes.data ?? []).filter((s: any) => !demoUserIds.has(s.user_id));
             const channelSettings = channelSettingsRes.data ?? [];
-            const analytics = analyticsRes.data ?? [];
+            const analytics = includeDemo
+                ? (analyticsRes.data ?? [])
+                // deno-lint-ignore no-explicit-any
+                : (analyticsRes.data ?? []).filter((ev: any) => !demoUserIds.has(ev.user_id));
 
             const companyById = new Map<string, { id: string; name: string; owner_id: string | null; onboarding_completed: boolean }>(
                 // deno-lint-ignore no-explicit-any
@@ -232,7 +387,7 @@ serve(async (req) => {
             const signupsByDay = new Map<string, number>();
             const authById = new Map<string, { email: string; name: string }>();
 
-            for (const u of authUsers) {
+            for (const u of filteredAuthUsers) {
                 const email = String(u.email ?? '');
                 const name = String(u.user_metadata?.full_name ?? email);
                 authById.set(u.id, { email, name });
@@ -262,7 +417,7 @@ serve(async (req) => {
             let roleEncarregados = 0;
             let roleWorkers = 0;
             let roleOther = 0;
-            for (const u of authUsers) {
+            for (const u of filteredAuthUsers) {
                 const uEmail = String(u.email ?? '').toLowerCase();
                 if (ADMIN_EMAILS.includes(uEmail)) continue;
                 if (ownerIds.has(u.id)) roleCompanies++;
@@ -419,24 +574,19 @@ serve(async (req) => {
                 }
             }
 
-            const estimatedCostUsd =
-                (copilotInputTokens / 1_000_000) * INPUT_COST_PER_M_USD +
-                (copilotOutputTokens / 1_000_000) * OUTPUT_COST_PER_M_USD;
-            const estimatedCostBrl = estimatedCostUsd * USD_TO_BRL;
-
             const topCopilotUsers = [...copilotByUser.entries()]
                 .sort((a, b) => b[1].requests - a[1].requests)
                 .slice(0, 8)
                 .map(([uid, u]) => {
                     const info = authById.get(uid);
-                    const costUsd = (u.input / 1_000_000) * INPUT_COST_PER_M_USD + (u.output / 1_000_000) * OUTPUT_COST_PER_M_USD;
                     return {
                         user_id: uid,
                         email: info?.email ?? uid.slice(0, 8),
                         name: info?.name ?? '-',
                         requests: u.requests,
+                        input_tokens: u.input,
+                        output_tokens: u.output,
                         tokens: u.input + u.output,
-                        estimated_cost_brl: Number((costUsd * USD_TO_BRL).toFixed(4)),
                     };
                 });
 
@@ -503,8 +653,10 @@ serve(async (req) => {
             return new Response(JSON.stringify({
                 overview: {
                     generatedAt: new Date().toISOString(),
+                    includeDemo,
+                    hiddenDemoUsersCount: demoUserIds.size,
                     users: {
-                        total: authUsers.length,
+                        total: filteredAuthUsers.length,
                         confirmedEmails,
                         newToday,
                         new7d,
@@ -553,8 +705,7 @@ serve(async (req) => {
                         uniqueUsers: copilotUsers.size,
                         inputTokens: copilotInputTokens,
                         outputTokens: copilotOutputTokens,
-                        estimatedCostUsd: Number(estimatedCostUsd.toFixed(4)),
-                        estimatedCostBrl: Number(estimatedCostBrl.toFixed(2)),
+                        openrouter: openrouterUsage,
                         topUsers: topCopilotUsers,
                     },
                     notices: {
@@ -581,12 +732,17 @@ serve(async (req) => {
         // ACTION: users (lista enriquecida com papel real e vínculo empresa/encarregado)
         // =========================================================================
         if (action === 'users') {
+            const includeDemo = body.includeDemo === true;
             const [authUsers, workersRes, companiesRes, membersRes] = await Promise.all([
                 listAllAuthUsers(supabaseAdmin),
                 supabaseAdmin.from('workers').select('id, full_name, primary_role, city, completed_jobs_count, onboarding_completed'),
                 supabaseAdmin.from('companies').select('id, owner_id, name, city, onboarding_completed'),
                 supabaseAdmin.from('company_members').select('company_id, user_id, role, status, confirmed_at, display_name'),
             ]);
+            const visibleAuthUsers = includeDemo
+                ? authUsers
+                // deno-lint-ignore no-explicit-any
+                : authUsers.filter((u: any) => !isDemoOrTestEmail(u.email));
 
             const workersMap = new Map((workersRes.data ?? []).map((w: { id: string }) => [w.id, w]));
             const companyById = new Map((companiesRes.data ?? []).map((c: { id: string; name: string }) => [c.id, c]));
@@ -605,7 +761,7 @@ serve(async (req) => {
                 }
             }
 
-            const enrichedUsers = authUsers
+            const enrichedUsers = visibleAuthUsers
                 .map(u => {
                     const email = String(u.email ?? '');
                     const isAdmin = ADMIN_EMAILS.includes(email.toLowerCase());
