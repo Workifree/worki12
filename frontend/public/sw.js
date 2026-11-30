@@ -1,6 +1,6 @@
 /* eslint-env serviceworker */
 /*
- * Worki — service worker (escrito à mão, sem Workbox).
+ * Workyn — service worker (escrito à mão, sem Workbox).
  *
  * REGRA Nº 1: este worker NUNCA guarda dado de usuário. Só entram em cache arquivos ESTÁTICOS e
  * PÚBLICOS do próprio site (página offline, /assets/* com hash, ícones, fontes). Ficam de fora, sem
@@ -270,7 +270,7 @@ self.addEventListener('fetch', (event) => {
  * Emissor: supabase/functions/notice-dispatch. O clique só ABRE uma tela: nunca executa ação.
  * ------------------------------------------------------------------------------------------- */
 
-const DEFAULT_NOTICE_TITLE = 'Worki'
+const DEFAULT_NOTICE_TITLE = 'Workyn'
 
 /** Só caminho relativo desta origem. Qualquer outra coisa vira '/'. */
 function safeNoticePath(path) {
@@ -297,7 +297,7 @@ self.addEventListener('push', (event) => {
   const message = readPush(event)
   const data = message.data && typeof message.data === 'object' ? message.data : {}
   const options = {
-    body: typeof message.body === 'string' ? message.body : 'Você tem um aviso novo. Abra o Worki.',
+    body: typeof message.body === 'string' ? message.body : 'Você tem um aviso novo. Abra o Workyn.',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     lang: 'pt-BR',

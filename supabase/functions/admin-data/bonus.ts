@@ -59,7 +59,7 @@ const OK_OUTCOMES = new Set(['ok', 'already_decided', 'already_paid', 'already_v
 const OUTCOME_MESSAGES: Record<string, string> = {
     invalid: 'Dados incompletos ou inválidos',
     track_not_open: 'A trilha ainda não está aberta para inscrições',
-    identity_required: 'Este operador não pode ser inscrito (dono único, conta operada pelo Worki ou sócio)',
+    identity_required: 'Este operador não pode ser inscrito (dono único, conta operada pelo Workyn ou sócio)',
     already_enrolled: 'Este operador já tem uma inscrição',
     not_found: 'Registro não encontrado',
     not_invited: 'A inscrição não está mais aguardando aceite',

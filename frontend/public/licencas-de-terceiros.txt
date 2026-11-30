@@ -1,7 +1,7 @@
 AVISOS DE CÓDIGO ABERTO DE TERCEIROS — WORKI
 
-O Worki usa código aberto. Este arquivo reúne os avisos de copyright e os textos de licença do
-software de terceiros que o Worki envia ao navegador, como exigem as licenças MIT, BSD, ISC e Apache.
+O Workyn usa código aberto. Este arquivo reúne os avisos de copyright e os textos de licença do
+software de terceiros que o Workyn envia ao navegador, como exigem as licenças MIT, BSD, ISC e Apache.
 Foi gerado por frontend/scripts/gerar-licencas.mjs a partir das dependências de runtime do projeto;
 os textos são copiados dos arquivos de licença de cada pacote.
 
@@ -9,7 +9,7 @@ os textos são copiados dos arquivos de licença de cada pacote.
 DERIVAÇÃO: browser-use
 ==============================================================================
 
-Parte do código do page-agent (@page-agent/core e @page-agent/page-controller), que o Worki usa
+Parte do código do page-agent (@page-agent/core e @page-agent/page-controller), que o Workyn usa
 no assistente da tela, foi portada ou adaptada do projeto browser-use (processamento da árvore
 do DOM e montagem de prompt). Aviso e licença da browser-use
 (https://github.com/browser-use/browser-use):

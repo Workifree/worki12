@@ -71,7 +71,7 @@ export function hiredEmail(workerName: string, jobTitle: string, companyName: st
                 <p>Voce foi confirmado para o turno <strong>${j}</strong> da empresa <strong>${c}</strong>.</p>
                 <p>Acesse a plataforma para ver os detalhes e iniciar o check-in no dia do turno.</p>
                 <a href="${APP_URL}/my-jobs" style="display:inline-block;background:#00A651;color:white;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;margin-top:16px">Ver Meus Turnos</a>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
+                <p style="color:#999;margin-top:24px;font-size:12px">Workyn - Sua operação de freelas</p>
             </div>
         `,
     };
@@ -89,7 +89,7 @@ export function paymentReceivedEmail(workerName: string, amount: string, jobTitl
                 <h1 style="color:#00A651">Pagamento Recebido!</h1>
                 <p>Ola ${w}, voce recebeu <strong>R$ ${a}</strong> pelo turno <strong>${j}</strong>.</p>
                 <a href="${APP_URL}/recebimentos" style="display:inline-block;background:#00A651;color:white;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;margin-top:16px">Ver Meus Recebimentos</a>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
+                <p style="color:#999;margin-top:24px;font-size:12px">Workyn - Sua operação de freelas</p>
             </div>
         `,
     };
@@ -105,7 +105,7 @@ export function depositConfirmedEmail(companyName: string, amount: string): Emai
             <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px">
                 <h1 style="color:#2563EB">Deposito Confirmado!</h1>
                 <p>Ola ${c}, seu deposito de <strong>R$ ${a}</strong> foi confirmado.</p>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
+                <p style="color:#999;margin-top:24px;font-size:12px">Workyn - Sua operação de freelas</p>
             </div>
         `,
     };
@@ -124,7 +124,7 @@ export function newApplicationEmail(companyName: string, workerName: string, job
                 <p>Ola ${c}, <strong>${w}</strong> aceitou o convite para o turno <strong>${j}</strong>.</p>
                 <p>Acesse a plataforma para ver os detalhes do turno.</p>
                 <a href="${APP_URL}/company/jobs" style="display:inline-block;background:#2563EB;color:white;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;margin-top:16px">Ver Turnos</a>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
+                <p style="color:#999;margin-top:24px;font-size:12px">Workyn - Sua operação de freelas</p>
             </div>
         `,
     };

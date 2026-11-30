@@ -9,7 +9,7 @@ export interface HandlerDeps {
     log: (message: string) => void;
 }
 
-const DEFAULT_APP_URL = 'https://worki-opal.vercel.app';
+const DEFAULT_APP_URL = 'https://www.workyn.app';
 const MAX_BODY = 200_000;
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>

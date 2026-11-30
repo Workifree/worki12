@@ -33,7 +33,7 @@ npx supabase db query --remote=vrklakcbkcsonarmhqhp --yes -f scripts/demo/teardo
 | Encarregada aguardando | `enc.aguardando@demo.worki.test` | Tela de espera "o Gestor precisa confirmar" |
 | Encarregado removido | `enc.removido@demo.worki.test` | Acesso encerrado (turnos antigos seguem no histórico) |
 | Freela | `freela@demo.worki.test` | Beatriz Almeida Souza: recibo para confirmar, pagamento agendado, convite pendente, turno amanhã |
-| Outros freelas | `freela.02@…` a `freela.25@demo.worki.test` | Mesma senha |
+| Outros freelas | `freela.02@…` a `freela.32@demo.worki.test` | Mesma senha. 1–25 ativos no Elenco, 26–27 pendentes, 28 bloqueou, 29–32 fora do Elenco (SOS/indicação) |
 | Empresa parceira | `parceira@demo.worki.test` | Só existe para originar as indicações |
 
 Link de **convite pendente** (encarregada Natália Siqueira, válido por 12 dias a partir do seed):
@@ -51,8 +51,8 @@ mostrar a tela de prévia do convite).
 | Hoje `/company/hoje` | 1 turno em andamento (1 já chegou, 1 ainda não), 1 já concluído, 1 mais tarde, 1 SOS; exceção de presença pedida e ainda sem decisão |
 | Presença e Pagamento | Confirmações de véspera (confirmou / sem resposta / não vai), pedidos manuais pendentes; GPS+QR verificado e 1 exceção manual por turno de Centro |
 | Pagamentos / relatório `/company/relatorio` | Agendado, registrado (confirmado pelo freela e aguardando confirmação), estornado, estornado e refeito, pago em dinheiro, agendado vencido; ~3 meses de valores e horas coerentes; 4 exportações de planilha |
-| Chamados de turno | Abertos (2 no futuro), preenchidos (2), expirado (1), cancelado (1), com recusas; 1 **SOS** aberto com 1 aceite (4 alvos fora do Elenco) |
-| Elenco `/company/team` | 18 aceitos, 2 pendentes, 1 bloqueio do freela (veto); fontes link/telefone/QR/indicação; 3 listas (Garçons de confiança, Cozinha e copa, Bar e eventos) |
+| Chamados de turno | 6 preenchidos (com `first_claim_at`, aceite em 4 a 22 min: alimenta tempo médio e aceite por freela), 3 expirados, 1 cancelado, 1 aberto; 1 **SOS** aberto com 1 aceite (alvos 29–32) |
+| Elenco `/company/team` | 25 ativos, 2 pendentes, 1 bloqueio do freela (veto); fontes link/telefone/QR/indicação; 3 listas (Garçons de confiança, Cozinha e copa, Bar e eventos) |
 | Perfil do freela `/company/worker/:id` | Nota, avaliações, funções, cidade, disponibilidade por dia, certificações (vencendo, vencida, conferidas) e treinamentos (1 revogado) |
 | Equipe `/company/configuracoes/equipe` | 3 encarregados ativos (1 por loja, com loja padrão), 1 aguardando confirmação ("É ele?"), 1 convite pendente, 1 removido, 2º Gestor; coberturas (ativa, encerrada, revogada) |
 | Lojas / etiquetas | Loja Centro, Loja Norte, Eventos |
@@ -62,6 +62,20 @@ mostrar a tela de prévia do convite).
 | Notificações | Gestor (10), encarregados, freelas |
 | Perfil da empresa `/company/profile` | Logo, briefing padrão, endereço, setor, descrição |
 | Freela (`freela@…`) | `/my-jobs` (convite, turno amanhã, concluídos), `/recebimentos` e `/recibo/:jobId` (agendado, registrado para confirmar, confirmado + termo aceito), `/messages`, `/profile` (certificações), notificações |
+
+## Regras de coerência (conferidas por SELECT e por um bloco `DO` que aborta a transação)
+
+- **Vagas x nomes:** candidaturas `hired/in_progress/completed/invited` nunca passam de `jobs.slots` (limitadas também ao nº de freelas do Elenco com a função). Recusas e dispensas são linhas extras.
+- **Funções:** cada turno exige uma função e só entra freela com ela (`role1`/`role2`).
+- **Gasto x Pago:** diária fixa (`budget` = valor pago) e pagamento no mesmo dia local do turno; turno que cruza a meia-noite só desloca valor na fronteira do período.
+- **Datas relativas:** encarregada aguardando entrou há 1 hora (prazo de 72 h conta daí); `rotated_at` do link do Elenco fica depois da remoção.
+
+## Limites conhecidos (UI, não o seed)
+
+- "Seus primeiros passos" é `localStorage` do navegador (`lib/guide/progresso.ts`): não dá para semear; use "Esconder" no navegador da demo. "Completar perfil" é dica fixa.
+- "A pagar (previsto)" soma toda candidatura contratada sem pagamento, inclusive hoje/futuro (`CONTRACTED_STATUSES` em `orderReportService.ts`): exige ajuste de UI.
+- Turnos cancelados são soft delete (`deleted`) e ficam fora das listas; constam em `job_cancellations`. Dispensas aparecem como candidaturas `cancelled` em turnos ativos.
+- Equipe, Pessoas: removidos só com `includeRemoved`.
 
 ## O que NÃO é semeado (de propósito)
 
@@ -93,7 +107,7 @@ mostrar a tela de prévia do convite).
 4. **Dados de produção.** O demo vive no mesmo banco de produção. Ele aparece em contagens internas
    (admin, BI do dono). O SOS e a busca de freelas **não** devolvem demo a empresas reais:
    `can_view_worker_profile` e o pool do SOS exigem vínculo/cidade/opt-in; mas freelas demo com
-   `discoverable_for_sos = true` (nº 3 e 22–25, cidade São Paulo) podem entrar no pool de SOS de uma empresa
+   `discoverable_for_sos = true` (nº 29–32, cidade São Paulo) podem entrar no pool de SOS de uma empresa
    real de São Paulo. Para evitar, desligue-os antes de abrir o demo a clientes:
    `UPDATE workers SET discoverable_for_sos = false WHERE id IN (SELECT id FROM auth.users WHERE email LIKE '%@demo.worki.test');`
    (o SOS demo já tem seus alvos gravados; isso só afeta chamados novos).
