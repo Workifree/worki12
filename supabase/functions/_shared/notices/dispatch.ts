@@ -191,6 +191,27 @@ export async function handleDispatch(req: Request, deps: DispatchDeps): Promise<
         return json({ error: 'unauthorized' }, 401);
     }
 
+    // Modo de teste autenticado (somente servidor-servidor com x-dispatch-secret): envia 1 e-mail usando o mesmo renderEmail.
+    const rawBody = await req.json().catch(() => null) as {
+        test?: { to?: string; event_kind?: NoticeEventKind; payload?: NoticePayload };
+    } | null;
+    if (rawBody?.test?.to && rawBody.test.event_kind) {
+        const testResult = await emailNotice({
+            delivery_id: `test-${crypto.randomUUID()}`,
+            channel: 'email',
+            event_kind: rawBody.test.event_kind,
+            event_id: crypto.randomUUID(),
+            recipient_id: '00000000-0000-0000-0000-000000000000',
+            payload: rawBody.test.payload ?? {},
+            urgency: 'normal',
+            expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+            email: rawBody.test.to,
+            phone: null,
+            subscriptions: null,
+        }, deps);
+        return json({ test: true, ...testResult }, testResult.status === 'sent' ? 200 : 500);
+    }
+
     let items: ClaimedNotice[];
     try {
         items = ((await deps.rpc('claim_notice_batch', {
