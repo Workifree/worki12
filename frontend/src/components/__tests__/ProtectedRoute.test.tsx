@@ -4,7 +4,7 @@ import ProtectedRoute from '../ProtectedRoute'
 
 const mockNavigate = vi.fn()
 const mockOutlet = vi.fn()
-let mockLocation: { pathname: string; search?: string } = { pathname: '/dashboard' }
+let mockLocation: { pathname: string; search?: string; hash?: string } = { pathname: '/dashboard' }
 
 vi.mock('react-router-dom', () => ({
   Navigate: (props: { to: string; replace?: boolean }) => {
@@ -47,7 +47,7 @@ vi.mock('../../contexts/ToastContext', () => ({
 describe('ProtectedRoute', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockLocation = { pathname: '/dashboard' }
+    mockLocation = { pathname: '/dashboard', search: '', hash: '' }
     mockOnAuthStateChange.mockReturnValue({
       data: {
         subscription: { unsubscribe: vi.fn() },
@@ -105,7 +105,7 @@ describe('ProtectedRoute', () => {
     expect(screen.queryByTestId('navigate')).not.toBeInTheDocument()
   })
 
-  it('redireciona para / quando nao autenticado', async () => {
+  it('manda quem nao esta autenticado para o login, preservando o destino', async () => {
     mockGetSession.mockResolvedValue({
       data: {
         session: null,
@@ -120,7 +120,7 @@ describe('ProtectedRoute', () => {
 
     expect(mockNavigate).toHaveBeenCalledWith(
       expect.objectContaining({
-        to: '/',
+        to: '/login?type=work&redirect=%2Fdashboard',
         replace: true,
       })
     )
