@@ -23,7 +23,7 @@ export async function sendEmail(payload: EmailPayload): Promise<boolean> {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${apiKey}`,
-                'Content-Type': 'application/json',
+                'Content-Type': 'application/json; charset=utf-8',
             },
             body: JSON.stringify({
                 from: FROM_EMAIL,
@@ -56,24 +56,27 @@ export function escapeHtml(str: string): string {
         .replace(/'/g, '&#39;');
 }
 
+function wrapHtml(title: string, body: string): string {
+    return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head><body style="margin:0;padding:24px 12px;background:#F4F4F0;font-family:Arial,Helvetica,sans-serif;color:#111111"><div style="max-width:540px;margin:0 auto;background:#ffffff;border:2px solid #111111;border-radius:16px;padding:24px">${body}<p style="color:#666666;margin:24px 0 0;font-size:12px;border-top:1px solid #e5e7eb;padding-top:14px">Workyn — Gestão de freelas, presença e diárias em um só lugar.</p></div></body></html>`;
+}
+
 // Email templates
 
 export function hiredEmail(workerName: string, jobTitle: string, companyName: string): EmailPayload {
     const w = escapeHtml(workerName);
     const j = escapeHtml(jobTitle);
     const c = escapeHtml(companyName);
+    const subject = `Turno confirmado! — ${j}`;
     return {
         to: '', // filled by caller
-        subject: `Turno confirmado! - ${j}`,
-        html: `
-            <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px">
-                <h1 style="color:#00A651">Parabens, ${w}!</h1>
-                <p>Voce foi confirmado para o turno <strong>${j}</strong> da empresa <strong>${c}</strong>.</p>
-                <p>Acesse a plataforma para ver os detalhes e iniciar o check-in no dia do turno.</p>
-                <a href="${APP_URL}/my-jobs" style="display:inline-block;background:#00A651;color:white;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;margin-top:16px">Ver Meus Turnos</a>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
-            </div>
-        `,
+        subject,
+        html: wrapHtml(
+            subject,
+            `<h1 style="margin:0 0 12px;color:#00A651;font-size:22px">Parabéns, ${w}!</h1>
+             <p style="margin:0 0 12px;font-size:15px;line-height:1.5">Você foi confirmado para o turno <strong>${j}</strong> da empresa <strong>${c}</strong>.</p>
+             <p style="margin:0 0 18px;font-size:15px;line-height:1.5">Acesse o Workyn para ver os detalhes e fazer o check-in no dia do turno.</p>
+             <a href="${APP_URL}/my-jobs" style="display:inline-block;background:#00A651;color:#ffffff;border:2px solid #111111;padding:12px 24px;border-radius:12px;text-decoration:none;font-weight:bold">Ver Meus Turnos</a>`,
+        ),
     };
 }
 
@@ -81,33 +84,31 @@ export function paymentReceivedEmail(workerName: string, amount: string, jobTitl
     const w = escapeHtml(workerName);
     const a = escapeHtml(amount);
     const j = escapeHtml(jobTitle);
+    const subject = `Pagamento registrado: R$ ${a}`;
     return {
         to: '',
-        subject: `Pagamento recebido: R$ ${a}`,
-        html: `
-            <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px">
-                <h1 style="color:#00A651">Pagamento Recebido!</h1>
-                <p>Ola ${w}, voce recebeu <strong>R$ ${a}</strong> pelo turno <strong>${j}</strong>.</p>
-                <a href="${APP_URL}/recebimentos" style="display:inline-block;background:#00A651;color:white;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;margin-top:16px">Ver Meus Recebimentos</a>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
-            </div>
-        `,
+        subject,
+        html: wrapHtml(
+            subject,
+            `<h1 style="margin:0 0 12px;color:#00A651;font-size:22px">Pagamento registrado!</h1>
+             <p style="margin:0 0 18px;font-size:15px;line-height:1.5">Olá ${w}, a empresa registrou o pagamento de <strong>R$ ${a}</strong> pelo turno <strong>${j}</strong>. Abra o Workyn para conferir e confirmar o recibo.</p>
+             <a href="${APP_URL}/recebimentos" style="display:inline-block;background:#00A651;color:#ffffff;border:2px solid #111111;padding:12px 24px;border-radius:12px;text-decoration:none;font-weight:bold">Ver Meus Recebimentos</a>`,
+        ),
     };
 }
 
 export function depositConfirmedEmail(companyName: string, amount: string): EmailPayload {
     const c = escapeHtml(companyName);
     const a = escapeHtml(amount);
+    const subject = `Depósito confirmado: R$ ${a}`;
     return {
         to: '',
-        subject: `Deposito confirmado: R$ ${a}`,
-        html: `
-            <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px">
-                <h1 style="color:#2563EB">Deposito Confirmado!</h1>
-                <p>Ola ${c}, seu deposito de <strong>R$ ${a}</strong> foi confirmado.</p>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
-            </div>
-        `,
+        subject,
+        html: wrapHtml(
+            subject,
+            `<h1 style="margin:0 0 12px;color:#2563EB;font-size:22px">Depósito confirmado!</h1>
+             <p style="margin:0;font-size:15px;line-height:1.5">Olá ${c}, seu depósito de <strong>R$ ${a}</strong> foi confirmado.</p>`,
+        ),
     };
 }
 
@@ -115,17 +116,16 @@ export function newApplicationEmail(companyName: string, workerName: string, job
     const c = escapeHtml(companyName);
     const w = escapeHtml(workerName);
     const j = escapeHtml(jobTitle);
+    const subject = `${w} aceitou seu convite: ${j}`;
     return {
         to: '',
-        subject: `${w} aceitou seu convite: ${j}`,
-        html: `
-            <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px">
-                <h1 style="color:#2563EB">Convite aceito!</h1>
-                <p>Ola ${c}, <strong>${w}</strong> aceitou o convite para o turno <strong>${j}</strong>.</p>
-                <p>Acesse a plataforma para ver os detalhes do turno.</p>
-                <a href="${APP_URL}/company/jobs" style="display:inline-block;background:#2563EB;color:white;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;margin-top:16px">Ver Turnos</a>
-                <p style="color:#999;margin-top:24px;font-size:12px">Worki - Sua operação de freelas</p>
-            </div>
-        `,
+        subject,
+        html: wrapHtml(
+            subject,
+            `<h1 style="margin:0 0 12px;color:#2563EB;font-size:22px">Convite aceito!</h1>
+             <p style="margin:0 0 12px;font-size:15px;line-height:1.5">Olá ${c}, <strong>${w}</strong> aceitou o convite para o turno <strong>${j}</strong>.</p>
+             <p style="margin:0 0 18px;font-size:15px;line-height:1.5">Acesse o Workyn para ver os detalhes do turno.</p>
+             <a href="${APP_URL}/company/jobs" style="display:inline-block;background:#2563EB;color:#ffffff;border:2px solid #111111;padding:12px 24px;border-radius:12px;text-decoration:none;font-weight:bold">Ver Turnos</a>`,
+        ),
     };
 }

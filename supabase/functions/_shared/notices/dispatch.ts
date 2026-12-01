@@ -117,7 +117,7 @@ async function emailNotice(item: ClaimedNotice, deps: DispatchDeps): Promise<Sen
         signal: AbortSignal.timeout(TIMEOUT_MS),
         headers: {
             Authorization: `Bearer ${env('RESEND_API_KEY')}`,
-            'Content-Type': 'application/json',
+            'Content-Type': 'application/json; charset=utf-8',
             'Idempotency-Key': `notice-${item.delivery_id}`,
         },
         body: JSON.stringify({
