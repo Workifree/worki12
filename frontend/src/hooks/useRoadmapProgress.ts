@@ -199,7 +199,16 @@ export function useRoadmapProgress(papel: PapelGuia | null): RoadmapRealState {
         };
 
         void load();
-        return () => { active = false; };
+        const onWake = () => {
+            if (document.visibilityState === 'visible') void load();
+        };
+        window.addEventListener('focus', onWake);
+        document.addEventListener('visibilitychange', onWake);
+        return () => {
+            active = false;
+            window.removeEventListener('focus', onWake);
+            document.removeEventListener('visibilitychange', onWake);
+        };
     }, [userId, papel]);
 
     return state;
