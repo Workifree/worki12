@@ -23,7 +23,14 @@ export type NoticeEventKind =
     | 'shift_reminder_10m'
     | 'shift_started_checkin'
     | 'shift_ended_checkout'
-    | 'unconfirmed_shift_nudge';
+    | 'unconfirmed_shift_nudge'
+    | 'shift_reminder_2h'
+    | 'morning_of_shift_brief'
+    | 'payment_pending_nudge'
+    | 'review_reminder'
+    | 'call_expiring_soon'
+    | 'onboarding_incomplete_nudge'
+    | 'reengagement_weekly';
 
 export interface NoticePayload {
     company_name?: string | null;
@@ -301,6 +308,120 @@ export function noticeText(kind: NoticeEventKind, payload: NoticePayload): Notic
                 emailSubject: `Atenção: turno de ${when} ainda sem freela confirmado`,
                 body: `Seu turno de ${when} está chegando e ainda tem vaga sem confirmação. Entre no Workyn para chamar mais pessoas do Elenco ou acionar o SOS.`,
             };
+
+        // --- Gatilhos comportamentais e de retenção ---
+        case 'shift_reminder_2h':
+            return forCompany
+                ? {
+                    path,
+                    cta: 'Abrir painel Hoje',
+                    title: '🧭 Turno em 2h — tudo pronto?',
+                    emailSubject: `Faltam 2h para o turno (${when})`,
+                    body: `Seu turno de ${when} começa em 2 horas. Dê uma olhada rápida no painel Hoje para garantir que o time está fechado.`,
+                }
+                : {
+                    path,
+                    cta: 'Ver detalhes do turno',
+                    title: '🧭 Faltam 2h para o seu turno',
+                    emailSubject: `Faltam 2h: seu turno em ${company}`,
+                    body: `Hora de se organizar para sair tranquilo! Seu turno em ${company} começa em ${when}${where}. Confira endereço e briefing no Workyn.`,
+                };
+        case 'morning_of_shift_brief':
+            return forCompany
+                ? {
+                    path,
+                    cta: 'Ver agenda de hoje',
+                    title: '☀️ Agenda de hoje pronta',
+                    emailSubject: `Bom dia! Você tem turno hoje (${when})`,
+                    body: `Bom dia! Seu turno de hoje começa às ${time || 'horário combinado'}. Abra o painel Hoje no Workyn para acompanhar sua equipe.`,
+                }
+                : {
+                    path,
+                    cta: 'Ver meu turno de hoje',
+                    title: '☀️ Hoje tem turno!',
+                    emailSubject: `Bom dia! Seu turno hoje em ${company}`,
+                    body: `Bom dia! Lembrete rápido: seu turno em ${company} é hoje às ${time || 'horário combinado'}${where}. Qualquer imprevisto, avise antes pelo Workyn.`,
+                };
+        case 'payment_pending_nudge':
+            return forCompany
+                ? {
+                    path,
+                    cta: 'Registrar recibo',
+                    title: '💰 Recibo pendente do turno',
+                    emailSubject: `Falta registrar o pagamento do turno de ${day}`,
+                    body: `O turno de ${day} já foi concluído e o pagamento ainda não foi registrado. Lance o recibo no Workyn para manter o financeiro em dia.`,
+                }
+                : {
+                    path,
+                    cta: 'Confirmar recebimento',
+                    title: '💰 Confirme seu recebimento',
+                    emailSubject: `Confirme o recibo do turno em ${company}`,
+                    body: `${company} já registrou seu pagamento do turno de ${day}. Confirme em 1 toque no Workyn para guardar seu comprovante de renda.`,
+                };
+        case 'review_reminder':
+            return forCompany
+                ? {
+                    path,
+                    cta: 'Avaliar agora',
+                    title: '⭐ Como foi o freela no turno?',
+                    emailSubject: `Avalie o turno de ${day} no Workyn`,
+                    body: `Leva 10 segundos: avalie como foi o trabalho no turno de ${day}. Sua nota ajuda a montar um Elenco cada vez mais forte.`,
+                }
+                : {
+                    path,
+                    cta: 'Avaliar empresa',
+                    title: '⭐ Como foi o turno?',
+                    emailSubject: `Como foi trabalhar em ${company}?`,
+                    body: `Leva 10 segundos: avalie sua experiência no turno de ${day} com ${company}. Sua opinião fortalece a comunidade Workyn.`,
+                };
+        case 'call_expiring_soon':
+            return forCompany
+                ? {
+                    path,
+                    cta: 'Ampliar chamado',
+                    title: '⏳ Chamado perto de encerrar',
+                    emailSubject: `Seu chamado para ${when} está quase vencendo`,
+                    body: `O chamado do turno de ${when} está perto de encerrar com vaga ainda aberta. Abra o Workyn para chamar mais pessoas ou acionar o SOS.`,
+                }
+                : {
+                    path,
+                    cta: 'Garantir vaga agora',
+                    title: '⏳ Última chance para o turno',
+                    emailSubject: `Última chance: turno em ${company} (${when})`,
+                    body: `O chamado de ${company} para ${when}${where} está quase encerrando. Toque para abrir o Workyn se quiser pegar a vaga.`,
+                };
+        case 'onboarding_incomplete_nudge':
+            return forCompany
+                ? {
+                    path,
+                    cta: 'Criar primeiro turno',
+                    title: '✨ Falta só o primeiro turno',
+                    emailSubject: `Sua conta no Workyn está pronta para o 1º turno`,
+                    body: `Tudo pronto por aqui! Crie seu primeiro turno ou convide seus freelas de confiança em menos de 2 minutos no Workyn.`,
+                }
+                : {
+                    path,
+                    cta: 'Completar perfil',
+                    title: '✨ Complete seu perfil no Workyn',
+                    emailSubject: `Complete seu perfil e comece a receber turnos`,
+                    body: `Falta só cadastrar sua chave PIX e sua disponibilidade no Workyn para ficar pronto e ser chamado primeiro pelas empresas.`,
+                };
+        case 'reengagement_weekly':
+            return forCompany
+                ? {
+                    path,
+                    cta: 'Montar escala com IA',
+                    title: '🔥 Escala da semana pronta?',
+                    emailSubject: `Monte sua escala da semana em segundos no Workyn`,
+                    body: `O movimento dos próximos dias está chegando. Peça para a IA do Workyn montar sua escala e avise seu Elenco em 1 toque.`,
+                }
+                : {
+                    path,
+                    cta: 'Atualizar dias livres',
+                    title: '🔥 Atualize seus dias livres',
+                    emailSubject: `Vai poder trabalhar nos próximos dias?`,
+                    body: `Marque os dias em que está disponível no Workyn para aparecer no topo quando as empresas chamarem para novos turnos.`,
+                };
     }
 }
 
