@@ -88,9 +88,9 @@ export default function CoverageModal({ companyId, people, fixedFromUserId, onCl
           <CalendarClock size={20} aria-hidden="true" />
         </div>
         <div>
-          <h2 id="coverage-title" className="text-xl font-bold">Cobrir turnos</h2>
+          <h2 id="coverage-title" className="text-xl font-bold">Cobrir folga ou férias</h2>
           <p className="mt-1 text-sm text-gray-700">
-            Escolha quem será coberto, quem cobre e o período. Ao fim do período, tudo volta ao normal sozinho.
+            Quando um encarregado estiver de folga ou férias, outro colega assume os turnos dele temporariamente (check-in, chat e chamados). Ao fim do período, tudo volta ao normal sozinho.
           </p>
         </div>
       </div>
@@ -98,7 +98,7 @@ export default function CoverageModal({ companyId, people, fixedFromUserId, onCl
       <div className="mt-4 space-y-4">
         {!fixedFromUserId && (
           <fieldset>
-            <legend className="mb-1.5 text-sm font-bold">Quem será coberto</legend>
+            <legend className="mb-1.5 text-sm font-bold">Quem vai folgar ou se ausentar?</legend>
             <div className="flex flex-wrap gap-2">
               {people.map((p) => (
                 <button
@@ -117,7 +117,7 @@ export default function CoverageModal({ companyId, people, fixedFromUserId, onCl
         )}
 
         <fieldset>
-          <legend className="mb-1.5 text-sm font-bold">Quem cobre</legend>
+          <legend className="mb-1.5 text-sm font-bold">Quem assume os turnos nesse período?</legend>
           <div className="flex flex-wrap gap-2">
             {toOptions.map((p) => (
               <button
@@ -156,7 +156,7 @@ export default function CoverageModal({ companyId, people, fixedFromUserId, onCl
 
         <div className="flex flex-col gap-3">
           <Button variant="dark" size="lg" fullWidth data-copilot="empresa.cobertura.confirmar" data-copilot-risk="D" disabled={!ready} loading={busy} onClick={() => { void confirm(); }}>
-            Criar cobertura
+            Ativar cobertura
           </Button>
           <Button variant="secondary" size="lg" fullWidth disabled={busy} onClick={onClose}>Voltar</Button>
         </div>

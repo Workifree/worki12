@@ -25,8 +25,8 @@ function setup(onDone = vi.fn()) {
 }
 
 function escolher(coberto: string, quemCobre: string) {
-  fireEvent.click(within(screen.getByRole('group', { name: 'Quem será coberto' })).getByRole('button', { name: coberto }));
-  fireEvent.click(within(screen.getByRole('group', { name: 'Quem cobre' })).getByRole('button', { name: quemCobre }));
+  fireEvent.click(within(screen.getByRole('group', { name: 'Quem vai folgar ou se ausentar?' })).getByRole('button', { name: coberto }));
+  fireEvent.click(within(screen.getByRole('group', { name: 'Quem assume os turnos nesse período?' })).getByRole('button', { name: quemCobre }));
 }
 
 beforeEach(() => {
@@ -36,7 +36,7 @@ beforeEach(() => {
 describe('CoverageModal', () => {
   it('mostra o fim automático e só habilita com as duas pessoas escolhidas', () => {
     setup();
-    const criar = screen.getByRole('button', { name: 'Criar cobertura' });
+    const criar = screen.getByRole('button', { name: 'Ativar cobertura' });
     expect(criar).toBeDisabled();
 
     escolher('Ana', 'Beto');
@@ -49,7 +49,7 @@ describe('CoverageModal', () => {
     escolher('Ana', 'Beto');
     fireEvent.change(screen.getByLabelText(/^Até/), { target: { value: '2027-03-01' } });
     expect(screen.getByText('No máximo 60 dias.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Criar cobertura' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Ativar cobertura' })).toBeDisabled();
   });
 
   it('overlaps mostra a janela existente e não fecha o modal', async () => {
@@ -58,7 +58,7 @@ describe('CoverageModal', () => {
     });
     const onDone = setup();
     escolher('Ana', 'Beto');
-    fireEvent.click(screen.getByRole('button', { name: 'Criar cobertura' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ativar cobertura' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('26/11 a 10/12');
     expect(onDone).not.toHaveBeenCalled();
@@ -68,7 +68,7 @@ describe('CoverageModal', () => {
     vi.mocked(createCoverage).mockResolvedValue({ outcome: 'created', coverageId: 'cv1' });
     const onDone = setup();
     escolher('Ana', 'Beto');
-    fireEvent.click(screen.getByRole('button', { name: 'Criar cobertura' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ativar cobertura' }));
 
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(createCoverage).toHaveBeenCalledWith({

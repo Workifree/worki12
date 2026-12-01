@@ -406,8 +406,18 @@ export default function CompanyToday() {
           // Sem turnos, o vazio já oferece "Criar turno": não repetir no cabeçalho.
           <div className="flex flex-col-reverse gap-3 sm:flex-row">
             {canCover && (
-              <Button variant="secondary" data-copilot="empresa.hoje.cobrir" iconLeft={<Repeat size={18} />} onClick={() => setCoverOpen(true)}>
-                {gestor ? 'Cobrir alguém' : 'Cobrir meus turnos'}
+              <Button
+                variant="secondary"
+                data-copilot="empresa.hoje.cobrir"
+                iconLeft={<Repeat size={18} />}
+                title={
+                  gestor
+                    ? 'Quando um encarregado folgar ou tirar férias, outro assume os turnos dele temporariamente.'
+                    : 'Escolha outro encarregado para assumir seus turnos durante sua folga ou férias.'
+                }
+                onClick={() => setCoverOpen(true)}
+              >
+                {gestor ? 'Cobrir folga de encarregado' : 'Passar minha folga'}
               </Button>
             )}
             {!loading && jobs.length > 0 && <CreateShiftLink />}

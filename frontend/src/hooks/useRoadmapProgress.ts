@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { getMyCompanies, pickCurrentCompany } from '../services/companyScopeService';
 import type { PapelGuia } from '../lib/guide/tipos';
@@ -17,15 +16,13 @@ const EMPTY_STATE: RoadmapRealState = { completedIds: [], badges: {}, loaded: fa
 /**
  * Lê do banco real quais objetivos dos Primeiros Passos a conta já cumpriu
  * (ex.: já tem freelas no Elenco, já criou turnos, já disparou chamados, já tem check-in/pagamento).
- * Seguro em testes sem sessão/rede: qualquer erro devolve estado vazio sem quebrar a tela.
+ * Seguro em testes sem AuthProvider/sessão/rede: qualquer erro devolve estado vazio sem quebrar a tela.
  */
 export function useRoadmapProgress(papel: PapelGuia | null): RoadmapRealState {
-    const { user } = useAuth();
-    const userId = user?.id ?? null;
     const [state, setState] = useState<RoadmapRealState>(EMPTY_STATE);
 
     useEffect(() => {
-        if (!userId || !papel) {
+        if (!papel) {
             setState(EMPTY_STATE);
             return;
         }
@@ -33,6 +30,12 @@ export function useRoadmapProgress(papel: PapelGuia | null): RoadmapRealState {
 
         const load = async () => {
             try {
+                const { data: authData } = await supabase.auth.getUser();
+                const userId = authData?.user?.id ?? null;
+                if (!userId) {
+                    if (active) setState(EMPTY_STATE);
+                    return;
+                }
                 const completed: string[] = [];
                 const badges: Record<string, string> = {};
 
@@ -84,23 +87,15 @@ export function useRoadmapProgress(papel: PapelGuia | null): RoadmapRealState {
                     const completedJobsCount = completedJobsRes.count ?? 0;
                     const msgCount = msgRes.count ?? 0;
 
-                    // Checa presença real (check-in de freela em qualquer turno da empresa)
+                    // Checa presença real (check-in de freela ou confirmação da empresa em qualquer turno)
                     let presenceCount = 0;
                     if (jobsCount > 0) {
-                        const { data: jobIdsData } = await supabase
-                            .from('jobs')
-                            .select('id')
-                            .eq('company_id', companyId)
-                            .limit(100);
-                        const jobIds = (jobIdsData ?? []).map((j: { id: string }) => j.id);
-                        if (jobIds.length > 0) {
-                            const { count } = await supabase
-                                .from('applications')
-                                .select('id', { count: 'exact', head: true })
-                                .in('job_id', jobIds)
-                                .not('worker_checkin_at', 'is', null);
-                            presenceCount = count ?? 0;
-                        }
+                        const { count } = await supabase
+                            .from('applications')
+                            .select('id, jobs!inner(company_id)', { count: 'exact', head: true })
+                            .eq('jobs.company_id', companyId)
+                            .or('worker_checkin_at.not.is.null,company_checkin_confirmed_at.not.is.null');
+                        presenceCount = count ?? 0;
                     }
 
                     if (tcCount > 0) {
@@ -209,7 +204,7 @@ export function useRoadmapProgress(papel: PapelGuia | null): RoadmapRealState {
             window.removeEventListener('focus', onWake);
             document.removeEventListener('visibilitychange', onWake);
         };
-    }, [userId, papel]);
+    }, [papel]);
 
     return state;
 }

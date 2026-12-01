@@ -164,9 +164,9 @@ describe('CompanyToday — Gestor', () => {
     await waitFor(() => expect(mockAddToast).toHaveBeenCalledWith('1 turno foi passado.', 'success'));
   });
 
-  it('"Cobrir alguém" só aparece com 2 ou mais encarregados', async () => {
+  it('"Cobrir folga de encarregado" só aparece com 2 ou mais encarregados', async () => {
     renderPage();
-    expect(await screen.findByRole('button', { name: /Cobrir alguém/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Cobrir folga de encarregado/ })).toBeInTheDocument();
   });
 
   it('Gestor pode passar "para mim"', async () => {
@@ -242,7 +242,7 @@ describe('CompanyToday — Gestor', () => {
     renderPage();
     await screen.findByText('Garçom de salão');
 
-    await screen.findByRole('button', { name: /Cobrir alguém/ });
+    await screen.findByRole('button', { name: /Cobrir folga de encarregado/ });
     await chooseFromMenu('Cancelar turno');
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar turno' }));
@@ -257,7 +257,7 @@ describe('CompanyToday — Gestor', () => {
     renderPage();
     await screen.findByText('Garçom de salão');
 
-    await screen.findByRole('button', { name: /Cobrir alguém/ });
+    await screen.findByRole('button', { name: /Cobrir folga de encarregado/ });
     await chooseFromMenu('Cancelar turno');
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar turno' }));
@@ -326,7 +326,7 @@ describe('CompanyToday — encarregado', () => {
     expect(screen.queryByRole('button', { name: 'Ana' })).not.toBeInTheDocument();
   });
 
-  it('vê "Passar para..." só nos próprios turnos e "Cobrir meus turnos", com a lista de operadores (sem listar a equipe)', async () => {
+  it('vê "Passar para..." só nos próprios turnos e "Passar minha folga", com a lista de operadores (sem listar a equipe)', async () => {
     renderPage();
     await screen.findByText('Turno meu');
     fireEvent.click(await screen.findByRole('button', { name: 'Mais opções de Turno meu' }));
@@ -336,9 +336,9 @@ describe('CompanyToday — encarregado', () => {
     expect(screen.queryByRole('menuitem', { name: 'Passar para...' })).not.toBeInTheDocument();
     expect(ops.listCompanyOperators).toHaveBeenCalledWith('c1');
     expect(listMembers).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Cobrir meus turnos' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Passar minha folga' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).queryByRole('group', { name: 'Quem será coberto' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('group', { name: 'Quem vai folgar ou se ausentar?' })).not.toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Ana' })).toBeInTheDocument();
   });
 
